@@ -452,6 +452,9 @@ private fun PlayerContent(
         }
     }
 
+    val minBufferMs = remember { PlayerPreferences.getMinBufferMs(context) }
+    val bufferConfig = remember(minBufferMs) { PlayerPreferences.getBufferConfig(minBufferMs) }
+
     val exoPlayer = remember(streamUrl, referer) {
         val userToken = TokenStore.getUserToken(context).orEmpty()
 
@@ -477,16 +480,16 @@ private fun PlayerContent(
 
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                600_000,  // Minimum buffer: 10 minutes
-                600_000,  // Maximum buffer: 10 minutes
-                500,      // Initial playback buffer: 500 ms
-                500       // Rebuffer playback threshold: 500 ms
+                bufferConfig.minMs,
+                bufferConfig.maxMs,
+                if (bufferConfig.minMs <= 30_000) 1_000 else 1_500,
+                if (bufferConfig.minMs <= 30_000) 1_500 else 2_500
             )
             .setBackBuffer(
-                120_000, // Back buffer: 2 minutes
-                true     // Retain back buffer from keyframes
+                bufferConfig.backMs,
+                true // Retain back buffer from keyframes
             )
-            .setPrioritizeTimeOverSizeThresholds(true)
+            .setPrioritizeTimeOverSizeThresholds(minBufferMs > 30_000L)
             .build()
 
         val renderersFactory = DefaultRenderersFactory(context).apply {
@@ -648,7 +651,7 @@ private fun PlayerContent(
             delay(120L)
             if (isFastSeeking) {
                 val isInsidePreload = (fastSeekTargetPos >= currentPosition && fastSeekTargetPos <= bufferedPosition) ||
-                        (fastSeekTargetPos < currentPosition && (currentPosition - fastSeekTargetPos) <= 120_000L)
+                        (fastSeekTargetPos < currentPosition && (currentPosition - fastSeekTargetPos) <= bufferConfig.backMs.toLong())
                 lastSeekWasPreloaded = isInsidePreload
                 exoPlayer.seekTo(fastSeekTargetPos)
                 currentPosition = fastSeekTargetPos

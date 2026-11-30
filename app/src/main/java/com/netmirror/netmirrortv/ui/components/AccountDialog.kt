@@ -82,6 +82,7 @@ import coil.compose.AsyncImage
 import coil.compose.AsyncImagePainter
 import com.netmirror.netmirrortv.util.TokenStore
 import com.netmirror.netmirrortv.utils.AppSession
+import com.netmirror.netmirrortv.utils.PlayerPreferences
 import com.netmirror.netmirrortv.utils.TvFocusManager
 import kotlinx.coroutines.delay
 import java.io.File
@@ -159,7 +160,7 @@ fun AccountDialog(
     }
 
     val dialogCardWidth by animateDpAsState(
-        targetValue = if (currentScreen == AccountDialogScreen.HELP) 580.dp else 460.dp,
+        targetValue = if (currentScreen == AccountDialogScreen.HELP) 580.dp else 475.dp,
         animationSpec = tween(180),
         label = "dialogCardWidth"
     )
@@ -315,6 +316,21 @@ private fun ProfilesView(
     val accountRequester = remember { FocusRequester() }
     val helpRequester = remember { FocusRequester() }
     val clearDataRequester = remember { FocusRequester() }
+
+    val context = LocalContext.current
+    var selectedMinBufferMs by remember {
+        mutableLongStateOf(PlayerPreferences.getMinBufferMs(context))
+    }
+    val bufferOptions = remember {
+        listOf(
+            30_000L to "30 sec",
+            120_000L to "2 min",
+            300_000L to "5 min",
+            480_000L to "8 min",
+            600_000L to "10 min"
+        )
+    }
+    val bufferFocusRequesters = remember { List(5) { FocusRequester() } }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -478,7 +494,12 @@ private fun ProfilesView(
                 onBackPress = onBackPress,
                 onKeyDownCustom = { key ->
                     when (key) {
-                        Key.DirectionDown -> true // trap focus at bottom item
+                        Key.DirectionDown -> {
+                            val activeIndex = bufferOptions.indexOfFirst { it.first == selectedMinBufferMs }
+                                .takeIf { it >= 0 } ?: 0
+                            bufferFocusRequesters[activeIndex].requestFocus()
+                            true
+                        }
                         Key.DirectionLeft, Key.DirectionRight -> true // trap focus
                         else -> false
                     }
@@ -488,11 +509,85 @@ private fun ProfilesView(
 
         }
 
-        Spacer(modifier = Modifier.height(18.dp))
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // Buffer Time Buttons (Min Buffer Time selection)
+        Column(
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Video Preload Buffer Time",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White.copy(alpha = 0.9f)
+                )
+
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                bufferOptions.forEachIndexed { index, (bufferMs, label) ->
+                    val isSelected = selectedMinBufferMs == bufferMs
+                    BufferTimeButton(
+                        label = label,
+                        isSelected = isSelected,
+                        focusRequester = bufferFocusRequesters[index],
+                        modifier = Modifier.weight(1f),
+                        onBackPress = onBackPress,
+                        onKeyDownCustom = { key ->
+                            when (key) {
+                                Key.DirectionUp -> {
+                                    helpRequester.requestFocus()
+                                    true
+                                }
+                                Key.DirectionLeft -> {
+                                    if (index > 0) {
+                                        bufferFocusRequesters[index - 1].requestFocus()
+                                    }
+                                    true // trap at first
+                                }
+                                Key.DirectionRight -> {
+                                    if (index < bufferOptions.size - 1) {
+                                        bufferFocusRequesters[index + 1].requestFocus()
+                                    }
+                                    true // trap at last
+                                }
+                                Key.DirectionDown -> true // trap at bottom
+                                else -> false
+                            }
+                        },
+                        onClick = {
+                            selectedMinBufferMs = bufferMs
+                            PlayerPreferences.saveMinBufferMs(context, bufferMs)
+                        }
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Text(
+                text = "Higher buffer (5–10 min) preloads more video to prevent buffering, but increases RAM usage and may cause app crashes on low-memory devices.",
+                fontSize = 11.sp,
+                color = Color.White.copy(alpha = 0.48f),
+                lineHeight = 15.sp
+            )
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
 
         // 4. App Version Footer
         Text(
-            text = "Version: ${AppSession.currentAppVersion()} (Android TV)",
+            text = "Android TV - Ver: ${AppSession.currentAppVersion()}",
             fontSize = 11.sp,
             color = Color.White.copy(alpha = 0.45f),
             textAlign = TextAlign.Center
@@ -1281,6 +1376,106 @@ private fun AccountDialogButton(
             fontSize = 13.sp,
             fontWeight = if (isFocused) FontWeight.Bold else FontWeight.SemiBold,
             color = contentColor
+        )
+    }
+}
+
+/**
+ * Focusable Button for selecting buffer preload duration in AccountDialog.
+ */
+@Composable
+private fun BufferTimeButton(
+    label: String,
+    isSelected: Boolean,
+    focusRequester: FocusRequester,
+    modifier: Modifier = Modifier,
+    onBackPress: () -> Unit,
+    onKeyDownCustom: (Key) -> Boolean,
+    onClick: () -> Unit
+) {
+    var isFocused by remember { mutableStateOf(false) }
+
+    val scale by animateFloatAsState(
+        targetValue = if (isFocused) 1.08f else 1f,
+        animationSpec = tween(110),
+        label = "bufferBtnScale"
+    )
+
+    val backgroundColor by animateColorAsState(
+        targetValue = when {
+            isFocused -> Color.White
+            isSelected -> Color(0xFF46D369).copy(alpha = 0.22f)
+            else -> Color(0xFF222228)
+        },
+        animationSpec = tween(110),
+        label = "bufferBtnBg"
+    )
+
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            isFocused -> Color.White
+            isSelected -> Color(0xFF46D369)
+            else -> Color.White.copy(alpha = 0.1f)
+        },
+        animationSpec = tween(110),
+        label = "bufferBtnBorder"
+    )
+
+    val textColor by animateColorAsState(
+        targetValue = when {
+            isFocused -> Color.Black
+            isSelected -> Color(0xFF46D369)
+            else -> Color.White.copy(alpha = 0.85f)
+        },
+        animationSpec = tween(110),
+        label = "bufferBtnText"
+    )
+
+    val shape = RoundedCornerShape(8.dp)
+
+    Box(
+        modifier = modifier
+            .focusRequester(focusRequester)
+            .height(36.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(shape)
+            .background(backgroundColor)
+            .border(
+                width = if (isFocused) 2.dp else if (isSelected) 1.5.dp else 1.dp,
+                color = borderColor,
+                shape = shape
+            )
+            .onFocusChanged { isFocused = it.isFocused }
+            .clickable(onClick = onClick)
+            .onPreviewKeyEvent { event ->
+                if (event.type == KeyEventType.KeyDown) {
+                    if (event.key == Key.Back || event.key == Key.Escape) {
+                        onBackPress()
+                        return@onPreviewKeyEvent true
+                    }
+                    if (event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter) {
+                        onClick()
+                        return@onPreviewKeyEvent true
+                    }
+                    if (onKeyDownCustom(event.key)) {
+                        return@onPreviewKeyEvent true
+                    }
+                }
+                false
+            }
+            .focusable(),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            fontSize = 11.5.sp,
+            fontWeight = if (isFocused || isSelected) FontWeight.Bold else FontWeight.Medium,
+            color = textColor,
+            maxLines = 1,
+            textAlign = TextAlign.Center
         )
     }
 }

@@ -231,7 +231,17 @@ fun AppModalNavigationDrawer(
             verticalArrangement = Arrangement.Center
         ) {
 
+
+
             DrawerLogo(url = navbar?.main_logo)
+
+//            AsyncImage
+//
+//                contentDescription = null,
+//                modifier = Modifier
+//                    .width(0.dp)
+//                    .height(0.dp)
+//            )
 
             Spacer(modifier = Modifier.weight(1f))
 

@@ -16,9 +16,38 @@ object PlayerPreferences {
     private const val KEY_SUBTITLE_BG_COLOR = "subtitle_bg_color"
     private const val KEY_SUBTITLE_BG_OPACITY = "subtitle_bg_opacity"
     private const val KEY_SUBTITLE_SPACING = "subtitle_bottom_spacing"
+    private const val KEY_MIN_BUFFER_MS = "min_buffer_ms"
+
+    const val DEFAULT_MIN_BUFFER_MS: Long = 30_000L // 30 seconds
+
+    data class BufferConfig(
+        val minMs: Int,
+        val maxMs: Int,
+        val backMs: Int
+    )
 
     private fun prefs(context: Context): SharedPreferences =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun saveMinBufferMs(context: Context, minBufferMs: Long) {
+        prefs(context).edit().putLong(KEY_MIN_BUFFER_MS, minBufferMs).apply()
+    }
+
+    fun getMinBufferMs(context: Context): Long {
+        val saved = prefs(context).getLong(KEY_MIN_BUFFER_MS, DEFAULT_MIN_BUFFER_MS)
+        val validBuffers = longArrayOf(30_000L, 120_000L, 300_000L, 480_000L, 600_000L)
+        return if (validBuffers.contains(saved)) saved else DEFAULT_MIN_BUFFER_MS
+    }
+
+    fun getBufferConfig(minBufferMs: Long): BufferConfig {
+        return when (minBufferMs) {
+            120_000L -> BufferConfig(minMs = 120_000, maxMs = 180_000, backMs = 30_000)
+            300_000L -> BufferConfig(minMs = 300_000, maxMs = 390_000, backMs = 60_000)
+            480_000L -> BufferConfig(minMs = 480_000, maxMs = 600_000, backMs = 90_000)
+            600_000L -> BufferConfig(minMs = 600_000, maxMs = 720_000, backMs = 120_000)
+            else -> BufferConfig(minMs = 30_000, maxMs = 50_000, backMs = 10_000) // Default 30 sec
+        }
+    }
 
     fun savePreferredAudio(context: Context, audio: String) {
         prefs(context).edit().putString(KEY_PREFERRED_AUDIO, audio).apply()
