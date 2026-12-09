@@ -103,7 +103,7 @@ import kotlinx.coroutines.delay
 private const val RestoreWindowMs = 2500L
 private const val RestoreStepMs = 100L
 
-private val RowCardShape = RoundedCornerShape(5)
+internal val RowCardShape = RoundedCornerShape(5)
 private val PosterPlaceholder = Regex("-{3,}")
 private const val CardFocusedScale = 1.04f
 private val CardBorderColor = Color(0xFFE50914)
