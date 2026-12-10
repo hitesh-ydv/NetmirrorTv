@@ -14,6 +14,11 @@ import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -48,13 +53,18 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.filled.Audiotrack
+import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.HighQuality
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
@@ -67,6 +77,9 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -78,6 +91,9 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -86,6 +102,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -128,6 +145,7 @@ import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import com.netmirror.netmirrortv.model.ServerItem
 import com.netmirror.netmirrortv.ui.components.AppToast
+import com.netmirror.netmirrortv.ui.theme.NetflixSansFontFamily
 import com.netmirror.netmirrortv.util.TokenStore
 import com.netmirror.netmirrortv.utils.Constants
 import com.netmirror.netmirrortv.utils.PlaybackProgressStore
@@ -246,8 +264,7 @@ fun PlayerScreen(
     ) {
         when (val s = uiState) {
             is PlayerUiState.Loading -> {
-                CircularProgressIndicator(
-                    color = Color.White,
+                NetflixLoader(
                     modifier = Modifier.align(Alignment.Center)
                 )
             }
@@ -1290,71 +1307,87 @@ private fun PlayerContent(
                             )
                         )
                     )
-                    .padding(top = 22.dp, bottom = 44.dp, start = 40.dp, end = 40.dp),
+                    .padding(top = 16.dp, bottom = 44.dp, start = 40.dp, end = 40.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    // Line 1: centered label
+                    Text(
+                        text = "You're Watching",
+                        color = Color.White.copy(alpha = 0.75f),
+                        fontSize = 15.sp,
+                        fontFamily = NetflixSansFontFamily,
+                        fontWeight = FontWeight.Light,
+                        letterSpacing = 0.5.sp,
+                        textAlign = TextAlign.Center
+                    )
 
-                    if (displayEp.isNotBlank()) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(Color.White)
-                                .padding(horizontal = 8.dp, vertical = 2.5.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
+                    Spacer(Modifier.height(6.dp))
+
+                    // Line 2: Main title | EP badge | Episode title
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        if (displayMainTitle.isNotBlank()) {
                             Text(
-                                text = displayEp,
-                                color = Color.Black,
+                                text = displayMainTitle,
+                                color = Color.White,
                                 fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 0.3.sp
+                                fontFamily = NetflixSansFontFamily,
+                                fontWeight = FontWeight.Medium,
+                                letterSpacing = 0.5.sp
                             )
                         }
-                    }
 
+                        if (displayMainTitle.isNotBlank() && displayEp.isNotBlank()) {
+                            Text(
+                                text = "|",
+                                color = Color.White.copy(alpha = 0.6f),
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Normal,
+                                modifier = Modifier.padding(horizontal = 12.dp)
+                            )
+                        }
 
-                    if (displayMainTitle.isNotBlank() && (displayEp.isNotBlank() || displayEpTitle.isNotBlank())) {
-                        Text(
-                            text = "|",
-                            color = Color.White.copy(alpha = 0.6f),
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Light,
-                            modifier = Modifier.padding(horizontal = 12.dp)
-                        )
-                    }
+                        if (displayEp.isNotBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(Color.White)
+                                    .padding(horizontal = 5.dp, vertical = 1.5.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = displayEp,
+                                    color = Color.Black,
+                                    fontSize = 12.sp,
+                                    fontFamily = NetflixSansFontFamily,
+                                    fontWeight = FontWeight.Medium,
+                                    letterSpacing = 0.3.sp
+                                )
+                            }
+                        }
 
-                    if (displayMainTitle.isNotBlank()) {
-                        Text(
-                            text = displayMainTitle,
-                            color = Color.White,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.5.sp
-                        )
-                    }
-
-                    if (displayMainTitle.isNotBlank() && displayEpTitle.isNotBlank()) {
-                        Text(
-                            text = "|",
-                            color = Color.White.copy(alpha = 0.6f),
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Light,
-                            modifier = Modifier.padding(horizontal = 12.dp)
-                        )
-                    }
-
-                    if (displayEpTitle.isNotBlank()) {
-                        Text(
-                            text = displayEpTitle,
-                            color = AccentGreen,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.5.sp
-                        )
+//                        if (displayEpTitle.isNotBlank() && (displayMainTitle.isNotBlank() || displayEp.isNotBlank())) {
+//                            Text(
+//                                text = "|",
+//                                color = Color.White.copy(alpha = 0.6f),
+//                                fontSize = 18.sp,
+//                                fontWeight = FontWeight.Light,
+//                                modifier = Modifier.padding(horizontal = 12.dp)
+//                            )
+//                        }
+//
+//                        if (displayEpTitle.isNotBlank()) {
+//                            Text(
+//                                text = displayEpTitle,
+//                                color = AccentGreen,
+//                                fontSize = 16.sp,
+//                                fontWeight = FontWeight.Bold,
+//                                letterSpacing = 0.5.sp
+//                            )
+//                        }
                     }
                 }
             }
@@ -1362,13 +1395,8 @@ private fun PlayerContent(
 
         // Buffering Indicator (Clean Circular Spinner without text)
         if (isBuffering && !isFastSeeking) {
-            CircularProgressIndicator(
-                color = Color(0xFFE50914),
-                trackColor = Color.White.copy(alpha = 0.2f),
-                strokeWidth = 3.5.dp,
-                modifier = Modifier
-                    .size(52.dp)
-                    .align(Alignment.Center)
+            NetflixLoader(
+                modifier = Modifier.align(Alignment.Center)
             )
         }
 
@@ -1497,7 +1525,7 @@ private fun PlayerContent(
                             )
                         )
                     )
-                    .padding(horizontal = 40.dp, vertical = 24.dp)
+                    .padding(horizontal = 40.dp, vertical =17.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1527,10 +1555,7 @@ private fun PlayerContent(
                     Box(
                         modifier = Modifier
                             .widthIn(min = if (duration >= 3600_000L) 84.dp else 68.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(Color.White.copy(alpha = 0.12f))
-                            .border(1.dp, Color.White.copy(alpha = 0.15f), RoundedCornerShape(6.dp))
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                            .padding(horizontal = 6.dp, vertical = 5.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -1542,90 +1567,64 @@ private fun PlayerContent(
                         )
                     }
 
-                    // Middle: Ultra-Smooth Custom Seekbar with Preload Buffer Visualization
+                    // Middle: Netflix-style thin seekbar with red thumb
                     Canvas(
                         modifier = Modifier
                             .weight(1f)
-                            .padding(horizontal = 16.dp)
-                            .height(22.dp)
+                            .padding(horizontal = 12.dp)
+                            .height(20.dp)
                     ) {
-                        val barHeight = 5.5.dp.toPx()
+                        val barHeight = 3.dp.toPx()
                         val cornerRadius = CornerRadius(barHeight / 2, barHeight / 2)
                         val centerY = size.height / 2
                         val barTop = centerY - (barHeight / 2)
+                        val netflixRed = Color(0xFFE50914)
 
                         // 1. Background Total Track
                         drawRoundRect(
-                            color = Color.White.copy(alpha = 0.20f),
+                            color = Color.White.copy(alpha = 0.30f),
                             topLeft = Offset(0f, barTop),
                             size = Size(size.width, barHeight),
                             cornerRadius = cornerRadius
                         )
 
-                        // 2. Base Buffer Track (Entire contiguous buffered range)
+                        // 2. Buffered range (subtle)
                         val bufferEndX = (size.width * bufferProgress.coerceIn(0f, 1f)).coerceAtLeast(0f)
-                        if (bufferEndX > 0f) {
-                            drawRoundRect(
-                                color = Color.White.copy(alpha = 0.35f),
-                                topLeft = Offset(0f, barTop),
-                                size = Size(bufferEndX, barHeight),
-                                cornerRadius = cornerRadius
-                            )
-                        }
-
-                        // 3. Highlighted Preload Track (Ahead of playhead from current point)
                         val playedWidth = (size.width * progress.coerceIn(0f, 1f)).coerceAtLeast(0f)
                         if (bufferEndX > playedWidth) {
                             drawRoundRect(
-                                color = Color.White.copy(alpha = 0.65f),
+                                color = Color.White.copy(alpha = 0.45f),
                                 topLeft = Offset(playedWidth, barTop),
                                 size = Size(bufferEndX - playedWidth, barHeight),
                                 cornerRadius = cornerRadius
                             )
                         }
 
-                        // 4. Played Progress Track with Gradient
+                        // 3. Played Progress Track (solid red)
                         if (playedWidth > 0f) {
                             drawRoundRect(
-                                brush = Brush.horizontalGradient(
-                                    colors = listOf(Color(0xFFFF3B30), Color(0xFFE50914)),
-                                    startX = 0f,
-                                    endX = size.width.coerceAtLeast(1f)
-                                ),
+                                color = netflixRed,
                                 topLeft = Offset(0f, barTop),
                                 size = Size(playedWidth, barHeight),
                                 cornerRadius = cornerRadius
                             )
                         }
 
-                        // 5. Scrubber Thumb (Expands slightly when seeking/rewinding)
-                        if (progress > 0f || isFastSeeking || showSeekOverlay) {
-                            val thumbRadius = if (isFastSeeking || showSeekOverlay) 7.5.dp.toPx() else 6.0.dp.toPx()
-                            val thumbX = playedWidth.coerceIn(thumbRadius, size.width - thumbRadius)
-
-                            // Outer Red Ring
-                            drawCircle(
-                                color = Color(0xFFE50914),
-                                radius = thumbRadius,
-                                center = Offset(thumbX, centerY)
-                            )
-                            // Inner White Center
-                            drawCircle(
-                                color = Color.White,
-                                radius = (thumbRadius - 2.2.dp.toPx()).coerceAtLeast(1f),
-                                center = Offset(thumbX, centerY)
-                            )
-                        }
+                        // 4. Solid red thumb (slightly larger while seeking)
+                        val thumbRadius = if (isFastSeeking || showSeekOverlay) 7.dp.toPx() else 5.5.dp.toPx()
+                        val thumbX = playedWidth.coerceIn(thumbRadius, (size.width - thumbRadius).coerceAtLeast(thumbRadius))
+                        drawCircle(
+                            color = netflixRed,
+                            radius = thumbRadius,
+                            center = Offset(thumbX, centerY)
+                        )
                     }
 
                     // Right Side: Total Duration Time
                     Box(
                         modifier = Modifier
                             .widthIn(min = if (duration >= 3600_000L) 84.dp else 68.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(Color.White.copy(alpha = 0.12f))
-                            .border(1.dp, Color.White.copy(alpha = 0.15f), RoundedCornerShape(6.dp))
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                            .padding(horizontal = 6.dp, vertical = 5.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -1652,8 +1651,8 @@ private fun PlayerContent(
                     .fillMaxWidth()
                     .background(Color.Black.copy(alpha = 0.65f))
                     .padding(
-                        start = 40.dp,
-                        end = 40.dp,
+                        start = 36.dp,
+                        end = 36.dp,
                         top = 24.dp,
                         bottom = 24.dp
                     )
@@ -1671,6 +1670,7 @@ private fun PlayerContent(
                         item {
                             MenuTabPill(
                                 title = "Audio",
+                                icon = Icons.Default.Audiotrack,
                                 badge = selectedAudioLabel,
                                 isSelected = activeMenuTab == MenuTab.AUDIO,
                                 focusRequester = tabAudioFocusRequester,
@@ -1688,6 +1688,7 @@ private fun PlayerContent(
                         item {
                             MenuTabPill(
                                 title = "Subtitle",
+                                icon = Icons.Default.Subtitles,
                                 badge = selectedSubtitleLabel,
                                 isSelected = activeMenuTab == MenuTab.SUBTITLE,
                                 focusRequester = tabSubtitleFocusRequester,
@@ -1703,7 +1704,8 @@ private fun PlayerContent(
 
                         item {
                             MenuTabPill(
-                                title = "Resolution",
+                                title = "Quality",
+                                icon = Icons.Default.HighQuality,
                                 badge = selectedQualityLabel,
                                 isSelected = activeMenuTab == MenuTab.RESOLUTION,
                                 focusRequester = tabResolutionFocusRequester,
@@ -1721,6 +1723,7 @@ private fun PlayerContent(
                             item {
                                 MenuTabPill(
                                     title = "Server",
+                                    icon = Icons.Default.Dns,
                                     badge = displayServers.firstOrNull { it.active }?.name
                                         ?: displayServers.firstOrNull { it.headerCode.equals(currentActiveServer, ignoreCase = true) }?.name
                                         ?: "",
@@ -1739,7 +1742,8 @@ private fun PlayerContent(
 
                         item {
                             MenuTabPill(
-                                title = "Playback Speed",
+                                title = "Speed",
+                                icon = Icons.Default.Speed,
                                 badge = selectedSpeedLabel,
                                 isSelected = activeMenuTab == MenuTab.SPEED,
                                 focusRequester = tabSpeedFocusRequester,
@@ -1755,7 +1759,8 @@ private fun PlayerContent(
 
                         item {
                             MenuTabPill(
-                                title = "Subtitle Style",
+                                title = "Sub Style",
+                                icon = Icons.Default.Palette,
                                 badge = selectedSubtitleColorName,
                                 isSelected = activeMenuTab == MenuTab.SUBTITLE_SETTINGS,
                                 focusRequester = tabSubtitleSettingsFocusRequester,
@@ -1790,13 +1795,14 @@ private fun PlayerContent(
                                         text = "Audio",
                                         color = Color.White,
                                         fontSize = 16.sp,
-                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = NetflixSansFontFamily,
+                                        fontWeight = FontWeight.Normal,
                                         modifier = Modifier.padding(bottom = 10.dp)
                                     )
                                     LazyRow(
                                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                                         contentPadding = PaddingValues(
-                                            horizontal = 10.dp,
+                                            horizontal = 0.dp,
                                             vertical = 6.dp
                                         ),
                                     ) {
@@ -1827,13 +1833,14 @@ private fun PlayerContent(
                                         text = "Subtitle",
                                         color = Color.White,
                                         fontSize = 16.sp,
-                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = NetflixSansFontFamily,
+                                        fontWeight = FontWeight.Normal,
                                         modifier = Modifier.padding(bottom = 10.dp)
                                     )
                                     LazyRow(
                                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                                         contentPadding = PaddingValues(
-                                            horizontal = 10.dp,
+                                            horizontal = 0.dp,
                                             vertical = 6.dp
                                         ),
                                     ) {
@@ -1864,13 +1871,14 @@ private fun PlayerContent(
                                         text = "Resolution",
                                         color = Color.White,
                                         fontSize = 16.sp,
-                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = NetflixSansFontFamily,
+                                        fontWeight = FontWeight.Normal,
                                         modifier = Modifier.padding(bottom = 10.dp)
                                     )
                                     LazyRow(
                                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                                         contentPadding = PaddingValues(
-                                            horizontal = 10.dp,
+                                            horizontal = 0.dp,
                                             vertical = 6.dp
                                         ),
                                     ) {
@@ -1896,13 +1904,14 @@ private fun PlayerContent(
                                             text = "Server",
                                             color = Color.White,
                                             fontSize = 16.sp,
-                                            fontWeight = FontWeight.Bold,
+                                            fontFamily = NetflixSansFontFamily,
+                                            fontWeight = FontWeight.Normal,
                                             modifier = Modifier.padding(bottom = 10.dp)
                                         )
                                         LazyRow(
                                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                                             contentPadding = PaddingValues(
-                                                horizontal = 10.dp,
+                                                horizontal = 0.dp,
                                                 vertical = 6.dp
                                             ),
                                         ) {
@@ -1947,13 +1956,14 @@ private fun PlayerContent(
                                         text = "Playback Speed",
                                         color = Color.White,
                                         fontSize = 16.sp,
-                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = NetflixSansFontFamily,
+                                        fontWeight = FontWeight.Normal,
                                         modifier = Modifier.padding(bottom = 10.dp)
                                     )
                                     LazyRow(
                                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                                         contentPadding = PaddingValues(
-                                            horizontal = 10.dp,
+                                            horizontal = 0.dp,
                                             vertical = 6.dp
                                         ),
                                     ) {
@@ -2043,11 +2053,11 @@ private fun PlayPauseButton(
                 color = if (isFocused) Color.White else Color.White.copy(alpha = 0.15f),
                 shape = CircleShape
             )
-            .border(
-                width = if (isFocused) 2.dp else 1.dp,
-                color = if (isFocused) Color.White else Color.White.copy(alpha = 0.25f),
-                shape = CircleShape
-            )
+//            .border(
+//                width = if (isFocused) 2.dp else 1.dp,
+//                color = if (isFocused) Color.White else Color.White.copy(alpha = 0.25f),
+//                shape = CircleShape
+//            )
             .onPreviewKeyEvent { event ->
                 if (
                     event.type == KeyEventType.KeyDown &&
@@ -2074,12 +2084,13 @@ private fun PlayPauseButton(
     }
 }
 
-// When focus leaves tab buttons (Audio, Subtitle, Resolution, Speed), set background to transparent and text color to white
+// Menu tab: icon + title, badge in the same row, bottom-aligned (10sp). Smooth color hover on focus.
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MenuTabPill(
     title: String,
     badge: String?,
+    icon: ImageVector,
     isSelected: Boolean,
     focusRequester: FocusRequester,
     isFirst: Boolean = false,
@@ -2096,9 +2107,25 @@ private fun MenuTabPill(
         }
     }
 
-    val bgColor = if (isFocused) Color.White else Color.Transparent
-    val textColor = if (isFocused) Color.Black else Color.White
-    val badgeColor = if (isFocused) Color.DarkGray else Color.White.copy(alpha = 0.8f)
+    val colorSpec = tween<Color>(durationMillis = 150, easing = FastOutSlowInEasing)
+
+    val bgColor by animateColorAsState(
+        targetValue = if (isFocused) Color.White else Color.Transparent,
+        animationSpec = colorSpec,
+        label = "tab_bg"
+    )
+    val textColor by animateColorAsState(
+        targetValue = if (isFocused) Color.Black else Color.White,
+        animationSpec = colorSpec,
+        label = "tab_text"
+    )
+    val badgeColor by animateColorAsState(
+        targetValue = if (isFocused) Color.DarkGray else Color.White.copy(alpha = 0.8f),
+        animationSpec = colorSpec,
+        label = "tab_badge"
+    )
+
+    val tabShape = RoundedCornerShape(5.dp)
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -2109,13 +2136,8 @@ private fun MenuTabPill(
                 isFocused = it.isFocused
                 if (it.isFocused) onFocusGained()
             }
-            .clip(RoundedCornerShape(8.dp))
+            .clip(tabShape)
             .background(bgColor)
-            .border(
-                width = 2.dp,
-                color = if (isFocused) Color.White else Color.Transparent,
-                shape = RoundedCornerShape(8.dp)
-            )
             .onPreviewKeyEvent { event ->
                 if (event.type == KeyEventType.KeyDown) {
                     if (isFirst && event.key == Key.DirectionLeft) {
@@ -2132,22 +2154,32 @@ private fun MenuTabPill(
                 false
             }
             .clickable { onClick() }
-            .padding(horizontal = 20.dp, vertical = 10.dp)
+            .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = textColor,
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(Modifier.width(8.dp))
         Text(
             text = title,
             color = textColor,
             fontSize = 15.sp,
-            fontWeight = FontWeight.Bold
+            fontFamily = NetflixSansFontFamily,
+            fontWeight = FontWeight.Normal,
         )
-
         if (!badge.isNullOrBlank()) {
             Spacer(Modifier.width(8.dp))
             Text(
                 text = badge,
                 color = badgeColor,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Normal
+                fontSize = 10.sp,
+                fontFamily = NetflixSansFontFamily,
+                fontWeight = FontWeight.Normal,
+                maxLines = 1,
+                modifier = Modifier.align(Alignment.Bottom)
             )
         }
     }
@@ -2174,6 +2206,33 @@ private fun OptionContentPill(
         }
     }
 
+    val colorSpec = tween<Color>(durationMillis = 150, easing = FastOutSlowInEasing)
+    val pillShape = RoundedCornerShape(5.dp)
+
+    val bgColor by animateColorAsState(
+        targetValue = when {
+            isFocused -> Color.White
+            isSelected -> Color(0xFFE50914).copy(alpha = 0.3f)
+            else -> Color.White.copy(alpha = 0.1f)
+        },
+        animationSpec = colorSpec,
+        label = "pill_bg"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            isFocused -> Color.White
+            isSelected -> Color(0xFFE50914)
+            else -> Color.White.copy(alpha = 0.2f)
+        },
+        animationSpec = colorSpec,
+        label = "pill_border"
+    )
+    val textColor by animateColorAsState(
+        targetValue = if (isFocused) Color.Black else if (isSelected) Color.White else Color.White.copy(alpha = 0.9f),
+        animationSpec = colorSpec,
+        label = "pill_text"
+    )
+
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
@@ -2184,22 +2243,12 @@ private fun OptionContentPill(
                 isFocused = it.isFocused
                 if (it.isFocused) onFocusGained()
             }
-            .clip(RoundedCornerShape(8.dp))
-            .background(
-                when {
-                    isFocused -> Color.White
-                    isSelected -> Color(0xFFE50914).copy(alpha = 0.3f)
-                    else -> Color.White.copy(alpha = 0.1f)
-                }
-            )
+            .clip(pillShape)
+            .background(bgColor)
             .border(
                 width = if (isFocused) 2.dp else if (isSelected) 1.5.dp else 1.dp,
-                color = when {
-                    isFocused -> Color.White
-                    isSelected -> Color(0xFFE50914)
-                    else -> Color.White.copy(alpha = 0.2f)
-                },
-                shape = RoundedCornerShape(8.dp)
+                color = borderColor,
+                shape = pillShape
             )
             .clickable { onClick() }
             .onPreviewKeyEvent { event ->
@@ -2221,9 +2270,11 @@ private fun OptionContentPill(
     ) {
         Text(
             text = label,
-            color = if (isFocused) Color.Black else if (isSelected) Color.White else Color.White.copy(alpha = 0.9f),
+            color = textColor,
             fontSize = 12.sp,
-            fontWeight = if (isSelected || isFocused) FontWeight.Bold else FontWeight.Medium
+            fontFamily = NetflixSansFontFamily,
+            fontWeight = FontWeight.Normal,
+//            fontWeight = if (isSelected || isFocused) FontWeight.Bold else FontWeight.Medium
         )
     }
 }
@@ -2241,13 +2292,24 @@ private fun getLanguageDisplayName(language: String?): String? {
     }
 }
 
-private fun getTrackDisplayLabel(format: Format, defaultPrefix: String, index: Int): String {
-    if (!format.label.isNullOrBlank()) return format.label!!
-    val langDisplay = getLanguageDisplayName(format.language)
-    if (langDisplay != null) return langDisplay
-    val langCode = format.language?.uppercase()
-    if (!langCode.isNullOrBlank() && langCode != "UND") return langCode
-    return "$defaultPrefix ${index + 1}"
+// Removes trailing/leading index numbers like "Hindi 1", "Hindi - 2", "Audio #3", "(1) Hindi", "1. Hindi"
+// (decimals such as "5.1" are left untouched).
+private fun stripIndexNumber(label: String): String {
+    val cleaned = label
+        .replace(Regex("""^\s*[(\[]?\d+[)\].\-:]\s+"""), "")
+        .replace(Regex("""\s*[-_#:(\[]*\s*(?<![\d.])\d+\s*[)\]]?\s*$"""), "")
+        .trim()
+    return cleaned.ifBlank { label.trim() }
+}
+
+private fun getTrackDisplayLabel(format: Format, defaultPrefix: String, index: Int, showIndex: Boolean = true): String {
+    val raw = when {
+        !format.label.isNullOrBlank() -> format.label!!
+        getLanguageDisplayName(format.language) != null -> getLanguageDisplayName(format.language)!!
+        !format.language.isNullOrBlank() && !format.language.equals("und", ignoreCase = true) -> format.language!!.uppercase()
+        else -> return if (showIndex) "$defaultPrefix ${index + 1}" else defaultPrefix
+    }
+    return if (showIndex) raw else stripIndexNumber(raw)
 }
 
 @OptIn(UnstableApi::class)
@@ -2311,7 +2373,7 @@ private fun applyInitialPreferences(
     for (group in audioGroups) {
         for (i in 0 until group.length) {
             val format = group.getTrackFormat(i)
-            val label = getTrackDisplayLabel(format, "Audio", i)
+            val label = getTrackDisplayLabel(format, "Audio", i, showIndex = false)
             val langCode = format.language
             val displayLang = getLanguageDisplayName(format.language)
             audioCandidates.add(AudioCandidate(label, langCode, displayLang, group, i))
@@ -2596,7 +2658,7 @@ private fun getAudioOptions(
     for ((groupIndex, group) in audioGroups.withIndex()) {
         for (i in 0 until group.length) {
             val format = group.getTrackFormat(i)
-            val label = getTrackDisplayLabel(format, "Audio", i)
+            val label = getTrackDisplayLabel(format, "Audio", i, showIndex = false)
             val isSelected = group.isTrackSelected(i)
             val trackGroup = group.mediaTrackGroup
             options.add(
@@ -2816,8 +2878,9 @@ private fun SubtitleSettingsContent(
             text = "Subtitle Style & Appearance",
             color = Color.White,
             fontSize = 16.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(bottom = 10.dp)
+            fontFamily = NetflixSansFontFamily,
+            fontWeight = FontWeight.Normal,
+            modifier = Modifier.padding(bottom = 11.dp)
         )
 
         CompositionLocalProvider(LocalBringIntoViewSpec provides CenterBringIntoViewSpec) {
@@ -3061,6 +3124,60 @@ private fun ColorOptionPill(
             fontSize = 12.sp,
             fontWeight = if (isFocused || isSelected) FontWeight.Bold else FontWeight.Medium
         )
+    }
+}
+
+/**
+ * Sweep-gradient ring spinner with a solid rounded leading edge and fading tail.
+ */
+@Composable
+private fun NetflixLoader(
+    modifier: Modifier = Modifier,
+    color: Color = Color(0xFFE50914),
+    indicatorSize: Dp = 52.dp,
+    strokeWidth: Dp = 4.dp
+) {
+    val infiniteTransition = rememberInfiniteTransition(label = "netflix_loader")
+    val rotation by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 500, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "netflix_loader_rotation"
+    )
+    val sweepBrush = remember(color) {
+        val transparentColor = color.copy(alpha = 0f)
+        Brush.sweepGradient(
+            0.000f to transparentColor,
+            0.125f to transparentColor,
+            0.220f to color.copy(alpha = 0.10f),
+            0.350f to color.copy(alpha = 0.28f),
+            0.500f to color.copy(alpha = 0.52f),
+            0.680f to color.copy(alpha = 0.80f),
+            0.800f to color.copy(alpha = 0.96f),
+            0.875f to color,
+            0.940f to color,
+            0.970f to transparentColor,
+            1.000f to transparentColor
+        )
+    }
+
+    Canvas(modifier = modifier.size(indicatorSize)) {
+        val strokePx = strokeWidth.toPx()
+        val inset = strokePx / 2f
+        rotate(degrees = rotation, pivot = center) {
+            drawArc(
+                brush = sweepBrush,
+                startAngle = 45f,
+                sweepAngle = 270f,
+                useCenter = false,
+                topLeft = Offset(inset, inset),
+                size = Size(size.width - strokePx, size.height - strokePx),
+                style = Stroke(width = strokePx, cap = StrokeCap.Round)
+            )
+        }
     }
 }
 

@@ -22,12 +22,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -63,16 +65,48 @@ fun OttScreen(
     val otts by viewModel.otts.collectAsState()
     val error by viewModel.error.collectAsState()
 
-    val firstCardFocusRequester = remember {
-        FocusRequester()
+    val loadingFocusRequester = remember { FocusRequester() }
+    val cardFocusRequesters = remember(otts) { otts.map { FocusRequester() } }
+    val fallbackFirstRequester = remember { FocusRequester() }
+    val firstCardFocusRequester = cardFocusRequesters.firstOrNull() ?: fallbackFirstRequester
+
+    DisposableEffect(firstCardFocusRequester) {
+        TvFocusManager.activeScreen = TvFocusManager.ScreenTab.OTT
+        TvFocusManager.ottFirstCardRequester = firstCardFocusRequester
+        onDispose {
+            if (TvFocusManager.ottFirstCardRequester === firstCardFocusRequester) {
+                TvFocusManager.ottFirstCardRequester = null
+            }
+            TvFocusManager.ottLastCardRequester = null
+        }
     }
 
-    TvFocusManager.currentScreenContentRequester = firstCardFocusRequester
-
-    LaunchedEffect(otts) {
-        if (otts.isNotEmpty()) {
-            delay(350)
-            firstCardFocusRequester.requestFocus()
+    LaunchedEffect(loading, otts, cardFocusRequesters) {
+        if (TvFocusManager.activeScreen != TvFocusManager.ScreenTab.OTT ||
+            TvFocusManager.isDrawerFocused ||
+            TvFocusManager.isUpdateDialogOpen
+        ) {
+            return@LaunchedEffect
+        }
+        withFrameNanos { }
+        if (loading || otts.isEmpty()) {
+            repeat(8) { attempt ->
+                if (TvFocusManager.isDrawerFocused || TvFocusManager.isUpdateDialogOpen) return@LaunchedEffect
+                if (TvFocusManager.requestFocus(loadingFocusRequester)) return@LaunchedEffect
+                delay(30L * (attempt + 1))
+            }
+        } else {
+            val targetIdx = TvFocusManager.lastFocusedOttValue
+                ?.let { saved -> otts.indexOfFirst { it.value == saved } }
+                ?.takeIf { it >= 0 }
+                ?: 0
+            val targetReq = cardFocusRequesters.getOrNull(targetIdx) ?: firstCardFocusRequester
+            TvFocusManager.currentScreenContentRequester = targetReq
+            repeat(10) { attempt ->
+                if (TvFocusManager.isDrawerFocused || TvFocusManager.isUpdateDialogOpen) return@LaunchedEffect
+                if (TvFocusManager.requestFocus(targetReq)) return@LaunchedEffect
+                delay(30L * (attempt + 1))
+            }
         }
     }
 
@@ -83,13 +117,35 @@ fun OttScreen(
             .padding(start = 100.dp)
     ) {
 
-        if (loading) {
+        if (loading || otts.isEmpty()) {
+            DisposableEffect(loadingFocusRequester) {
+                TvFocusManager.currentScreenContentRequester = loadingFocusRequester
+                onDispose {
+                    if (TvFocusManager.currentScreenContentRequester === loadingFocusRequester) {
+                        TvFocusManager.currentScreenContentRequester = null
+                    }
+                }
+            }
 
-            CircularProgressIndicator(
-                modifier = Modifier.align(Alignment.Center),
-                color = Color.White
-            )
-
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .focusRequester(loadingFocusRequester)
+                    .focusable()
+                    .onPreviewKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionLeft) {
+                            TvFocusManager.moveFocusToDrawer()
+                            true
+                        } else {
+                            false
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (loading) {
+                    CircularProgressIndicator(color = Color.White)
+                }
+            }
         } else {
 
             val rows = remember(otts) {
@@ -111,17 +167,23 @@ fun OttScreen(
                     ) {
 
                         rowItems.forEachIndexed { columnIndex, item ->
+                            val flatIndex = rowIndex * 3 + columnIndex
+                            val cardRequester = cardFocusRequesters.getOrNull(flatIndex)
 
                             OttCard(
                                 image = item.img,
                                 isFirstInRow = columnIndex == 0,
-                                focusRequester =
-                                    if (rowIndex == 0 && columnIndex == 0)
-                                        firstCardFocusRequester
-                                    else
-                                        null,
+                                focusRequester = cardRequester,
+                                onFocused = {
+                                    TvFocusManager.lastFocusedOttValue = item.value
+                                    TvFocusManager.ottLastCardRequester = cardRequester
+                                    TvFocusManager.currentScreenContentRequester = cardRequester
+                                },
                                 onClick = {
                                     Log.d("OTT", "Clicked: ${item.value}")
+                                    TvFocusManager.lastFocusedOttValue = item.value
+                                    TvFocusManager.ottLastCardRequester = cardRequester
+                                    TvFocusManager.clearHomeFocusState()
                                     viewModel.saveSelectedOtt(item.value)
                                     onNavigateToHome()
                                 }
@@ -156,6 +218,7 @@ private fun OttCard(
     image: String,
     isFirstInRow: Boolean = false,
     focusRequester: FocusRequester? = null,
+    onFocused: () -> Unit = {},
     onClick: () -> Unit
 ) {
     val cardFocusRequester = focusRequester ?: remember { FocusRequester() }
@@ -202,6 +265,7 @@ private fun OttCard(
                 focused = it.isFocused
                 if (it.isFocused) {
                     TvFocusManager.lastFocusedContentRequester = cardFocusRequester
+                    onFocused()
                 }
             }
             .onPreviewKeyEvent { event ->

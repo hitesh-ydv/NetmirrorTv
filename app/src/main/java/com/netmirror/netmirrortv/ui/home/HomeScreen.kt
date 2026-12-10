@@ -28,25 +28,17 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
-import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
-import coil.imageLoader
-import coil.request.ImageRequest
-import coil.size.Precision
-import coil.size.Size
-import com.netmirror.netmirrortv.utils.Constants
 import com.netmirror.netmirrortv.utils.TvFocusManager
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.filterNotNull
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -56,6 +48,11 @@ fun HomeScreen(
 ) {
     val context = LocalContext.current
     var showExitDialog by remember { mutableStateOf(false) }
+
+    DisposableEffect(Unit) {
+        TvFocusManager.activeScreen = TvFocusManager.ScreenTab.HOME
+        onDispose { }
+    }
 
     BackHandler {
         showExitDialog = true
@@ -87,9 +84,13 @@ fun HomeScreen(
 
     val loading by viewModel.loading.collectAsState()
     val home by viewModel.home.collectAsState()
+    var wasDrawerFocusedDuringLoading by remember { mutableStateOf(false) }
 
     if (loading || home == null) {
-        HomeLoadingShimmer()
+        wasDrawerFocusedDuringLoading = TvFocusManager.isDrawerFocused
+        HomeLoadingShimmer(
+            isDialogOpen = showExitDialog || TvFocusManager.isUpdateDialogOpen
+        )
         return
     }
     val homeResponse = home ?: return
@@ -103,27 +104,14 @@ fun HomeScreen(
     }
 
     val listState = rememberLazyListState()
-    val density = LocalDensity.current
     val configuration = LocalConfiguration.current
-    val screenWidth = configuration.screenWidthDp.dp
-    val prefetchPortraitWidthDp = remember(screenWidth) { calculateCardWidthForScreen(screenWidth, isPortrait = true) }
-    val prefetchLandscapeWidthDp = remember(screenWidth) { calculateCardWidthForScreen(screenWidth, isPortrait = false) }
     val hasCarousel = homeResponse.slider.isNotEmpty()
-    val sliderItemOffset = if (hasCarousel) 1 else 0
 
     val selectedPage by viewModel.page.collectAsState()
     val selectedOtt by com.netmirror.netmirrortv.utils.AppSession.selectedOtt.collectAsState()
 
     var lastPage by rememberSaveable { mutableStateOf(selectedPage) }
     var lastOtt by rememberSaveable { mutableStateOf(selectedOtt) }
-
-    TvFocusManager.firstCardRequester = firstCardFocusRequester
-    if (hasCarousel) {
-        TvFocusManager.currentScreenContentRequester = TvFocusManager.carousel
-    } else {
-        TvFocusManager.currentScreenContentRequester = firstCardFocusRequester
-    }
-
     val coroutineScope = rememberCoroutineScope()
 
     DisposableEffect(listState, hasCarousel, firstCardFocusRequester) {
@@ -137,9 +125,10 @@ fun HomeScreen(
             val visibleItems = listState.layoutInfo.visibleItemsInfo
             for (item in visibleItems) {
                 if (hasCarousel && item.index == 0) {
-                    if (TvFocusManager.requestFocus(TvFocusManager.carousel)) return true
+                    if (TvFocusManager.focusCarouselDirectly()) return true
                 } else {
                     val rowPos = if (hasCarousel) item.index - 1 else item.index
+                    if (TvFocusManager.rowFocusCallbacks[rowPos]?.invoke() == true) return true
                     val req = TvFocusManager.rowFocusRequesters[rowPos]
                     if (req != null && TvFocusManager.requestFocus(req)) return true
                 }
@@ -149,19 +138,23 @@ fun HomeScreen(
             ) {
                 return true
             }
+            for (pos in TvFocusManager.rowFocusCallbacks.keys.sorted()) {
+                if (TvFocusManager.rowFocusCallbacks[pos]?.invoke() == true) return true
+            }
             for (pos in TvFocusManager.rowFocusRequesters.keys.sorted()) {
                 val req = TvFocusManager.rowFocusRequesters[pos]
                 if (req != null && TvFocusManager.requestFocus(req)) return true
             }
             if (TvFocusManager.requestFocus(firstCardFocusRequester)) return true
-            if (hasCarousel && TvFocusManager.requestFocus(TvFocusManager.carousel)) return true
+            if (hasCarousel && TvFocusManager.focusCarouselDirectly()) return true
             return false
         }
 
-        TvFocusManager.focusVisibleContent = ::doFocusVisible
+        val visibleFocusCallback: () -> Boolean = ::doFocusVisible
+        TvFocusManager.focusVisibleContent = visibleFocusCallback
 
         onDispose {
-            if (TvFocusManager.focusVisibleContent != null) {
+            if (TvFocusManager.focusVisibleContent === visibleFocusCallback) {
                 TvFocusManager.focusVisibleContent = null
             }
             if (TvFocusManager.firstCardRequester == firstCardFocusRequester) {
@@ -179,9 +172,18 @@ fun HomeScreen(
             TvFocusManager.currentScreenContentRequester = firstCardFocusRequester
         }
 
+        if (TvFocusManager.activeScreen != TvFocusManager.ScreenTab.HOME ||
+            TvFocusManager.isDrawerFocused ||
+            TvFocusManager.isUpdateDialogOpen ||
+            showExitDialog
+        ) {
+            return@LifecycleEventEffect
+        }
+
         if (TvFocusManager.isCarouselLastFocused) {
             coroutineScope.launch {
                 repeat(10) { attempt ->
+                    if (TvFocusManager.isDrawerFocused || TvFocusManager.isUpdateDialogOpen) return@launch
                     if (TvFocusManager.requestFocus(TvFocusManager.carousel)) return@launch
                     kotlinx.coroutines.delay(30L * (attempt + 1))
                 }
@@ -189,6 +191,7 @@ fun HomeScreen(
         } else if (TvFocusManager.lastFocusedHomeCardId != null) {
             coroutineScope.launch {
                 repeat(10) { attempt ->
+                    if (TvFocusManager.isDrawerFocused || TvFocusManager.isUpdateDialogOpen) return@launch
                     if (TvFocusManager.requestFocus(TvFocusManager.lastFocusedContentRequester)) return@launch
                     kotlinx.coroutines.delay(30L * (attempt + 1))
                 }
@@ -196,7 +199,8 @@ fun HomeScreen(
         }
     }
 
-    // When switching page or OTT provider: scroll to top index and reset focus
+    // When switching page or OTT provider: scroll to top index and reset focus.
+    // Also ensure initial content focus lands on the carousel/first card with drawer closed.
     LaunchedEffect(selectedPage, selectedOtt) {
         if (selectedPage != lastPage || selectedOtt != lastOtt) {
             lastPage = selectedPage
@@ -213,53 +217,27 @@ fun HomeScreen(
                 TvFocusManager.currentScreenContentRequester = firstCardFocusRequester
             }
         }
-    }
-
-    LaunchedEffect(listState, homeResponse.post) {
-        snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index }
-            .filterNotNull()
-            .distinctUntilChanged()
-            .collect { lastVisibleItemIndex ->
-                val nextRowIndex = lastVisibleItemIndex - sliderItemOffset + 1
-                val row = homeResponse.post.getOrNull(nextRowIndex) ?: return@collect
-
-                val isPortraitRow = row.row.equals("v", ignoreCase = true)
-                val template = if (isPortraitRow) {
-                    homeResponse.imageCdnVertical ?: homeResponse.imageCdn
-                } else {
-                    homeResponse.imageCdnHorizontal ?: homeResponse.imageCdn
+        if (!showExitDialog &&
+            !TvFocusManager.isUpdateDialogOpen &&
+            !wasDrawerFocusedDuringLoading &&
+            !TvFocusManager.isCarouselLastFocused &&
+            TvFocusManager.lastFocusedHomeCardId == null
+        ) {
+            withFrameNanos { }
+            repeat(12) { attempt ->
+                if (showExitDialog || TvFocusManager.isUpdateDialogOpen) {
+                    return@LaunchedEffect
                 }
-                val cardWidthDp = if (isPortraitRow) prefetchPortraitWidthDp else prefetchLandscapeWidthDp
-                val aspectRatioValue = if (isPortraitRow) PortraitAspectRatio else LandscapeAspectRatio
-                val widthPx = with(density) { cardWidthDp.toPx() }.toInt()
-                val heightPx = (widthPx / aspectRatioValue).toInt()
-
-                val imageLoader = context.imageLoader
-                val referer = homeResponse.imgReferer
-                row.ids.split(',')
-                    .map(String::trim)
-                    .filter(String::isNotEmpty)
-                    .take(6)
-                    .forEach { id ->
-                        val url = resolveCardImageUrl(template, id)
-                        if (url.isNotEmpty()) {
-                            imageLoader.enqueue(
-                                ImageRequest.Builder(context)
-                                    .data(url)
-                                    .size(Size(widthPx, heightPx))
-                                    .precision(Precision.INEXACT)
-                                    .apply {
-                                        if (!referer.isNullOrBlank()) {
-                                            setHeader("Referer", referer)
-                                        }
-                                        setHeader("X-Requested-With", Constants.X_REQUESTED_WITH)
-                                    }
-                                    .allowRgb565(true)
-                                    .build()
-                            )
-                        }
-                    }
+                val focused = if (hasCarousel) {
+                    TvFocusManager.focusCarouselDirectly()
+                } else {
+                    TvFocusManager.requestFocus(firstCardFocusRequester)
+                }
+                if (focused) return@LaunchedEffect
+                delay(30L * (attempt + 1))
             }
+        }
+        wasDrawerFocusedDuringLoading = false
     }
 
     val screenHeight = configuration.screenHeightDp.dp
@@ -323,6 +301,19 @@ fun HomeScreen(
                                 TvFocusManager.currentScreenContentRequester = requester
                             }
                         } else null,
+                        onUpToCarousel = if (index == 0 && hasCarousel) {
+                            {
+                                if (!TvFocusManager.focusCarouselDirectly()) {
+                                    coroutineScope.launch {
+                                        listState.animateScrollToItem(0)
+                                        repeat(10) { attempt ->
+                                            if (TvFocusManager.focusCarouselDirectly()) return@launch
+                                            delay(30L * (attempt + 1))
+                                        }
+                                    }
+                                }
+                            }
+                        } else null,
                         onDelete = { deleteId ->
                             val isWatchlist = row.cate.startsWith("Watchlist", ignoreCase = true) ||
                                     row.cate.contains("Watchlist", ignoreCase = true) ||
@@ -340,14 +331,15 @@ fun HomeScreen(
                                     val targetListIndex = if (hasCarousel) rowPos else (rowPos - 1)
                                     listState.animateScrollToItem(targetListIndex.coerceAtLeast(0))
                                     repeat(10) { attempt ->
-                                        val requester = TvFocusManager.rowFocusRequesters[rowPos - 1]
-                                        if (requester != null && TvFocusManager.requestFocus(requester)) return@launch
+                                        val focused = (TvFocusManager.rowFocusCallbacks[rowPos - 1]?.invoke() == true) ||
+                                                TvFocusManager.requestFocus(TvFocusManager.rowFocusRequesters[rowPos - 1])
+                                        if (focused) return@launch
                                         delay(30L * (attempt + 1))
                                     }
                                 } else if (hasCarousel) {
                                     listState.animateScrollToItem(0)
                                     repeat(10) { attempt ->
-                                        if (TvFocusManager.requestFocus(TvFocusManager.carousel)) return@launch
+                                        if (TvFocusManager.focusCarouselDirectly()) return@launch
                                         delay(30L * (attempt + 1))
                                     }
                                 } else {

@@ -164,8 +164,37 @@ fun MainScreen(
     }
 
     LaunchedEffect(currentRoute) {
+        TvFocusManager.activeScreen = when (currentRoute) {
+            Routes.SEARCH -> TvFocusManager.ScreenTab.SEARCH
+            Routes.OTT -> TvFocusManager.ScreenTab.OTT
+            else -> TvFocusManager.ScreenTab.HOME
+        }
         if (currentRoute == Routes.HOME && selectedIndex !in 0..2) {
             selectedIndex = 0
+        }
+    }
+
+    fun selectHomePage(targetPage: String) {
+        TvFocusManager.activeScreen = TvFocusManager.ScreenTab.HOME
+        if (homeViewModel.page.value != targetPage) {
+            TvFocusManager.clearHomeFocusState()
+            homeViewModel.loadHome(targetPage)
+        } else if (currentRoute != Routes.HOME) {
+            TvFocusManager.currentScreenContentRequester = null
+            TvFocusManager.lastFocusedSearchCardId = null
+            if (TvFocusManager.lastFocusedHomeCardId == null && !TvFocusManager.isCarouselLastFocused) {
+                TvFocusManager.lastFocusedContentRequester = null
+            }
+        }
+
+        if (currentRoute != Routes.HOME) {
+            navController.navigate(Routes.HOME) {
+                popUpTo(navController.graph.findStartDestination().id) {
+                    saveState = true
+                }
+                launchSingleTop = true
+                restoreState = true
+            }
         }
     }
 
@@ -174,72 +203,21 @@ fun MainScreen(
 
         when (index) {
             // Home
-            0 -> {
-                if (homeViewModel.page.value != "all") {
-                    homeViewModel.loadHome("all")
-                    TvFocusManager.lastFocusedContentRequester = null
-                    TvFocusManager.lastFocusedHomeCardId = null
-                    TvFocusManager.lastFocusedHomeRowPosition = null
-                    TvFocusManager.isCarouselLastFocused = false
-                }
-
-                if (currentRoute != Routes.HOME) {
-                    navController.navigate(Routes.HOME) {
-                        popUpTo(navController.graph.findStartDestination().id) {
-                            saveState = true
-                        }
-                        launchSingleTop = true
-                        restoreState = true
-                    }
-                }
-            }
+            0 -> selectHomePage("all")
 
             // TV Shows
-            2 -> {
-                if (homeViewModel.page.value != "show") {
-                    homeViewModel.loadHome("show")
-                    TvFocusManager.lastFocusedContentRequester = null
-                    TvFocusManager.lastFocusedHomeCardId = null
-                    TvFocusManager.lastFocusedHomeRowPosition = null
-                    TvFocusManager.isCarouselLastFocused = false
-                }
-
-                if (currentRoute != Routes.HOME) {
-                    navController.navigate(Routes.HOME) {
-                        popUpTo(navController.graph.findStartDestination().id) {
-                            saveState = true
-                        }
-                        launchSingleTop = true
-                        restoreState = true
-                    }
-                }
-            }
+            2 -> selectHomePage("show")
 
             // Movies
-            3 -> {
-                if (homeViewModel.page.value != "movie") {
-                    homeViewModel.loadHome("movie")
-                    TvFocusManager.lastFocusedContentRequester = null
-                    TvFocusManager.lastFocusedHomeCardId = null
-                    TvFocusManager.lastFocusedHomeRowPosition = null
-                    TvFocusManager.isCarouselLastFocused = false
-                }
-
-                if (currentRoute != Routes.HOME) {
-                    navController.navigate(Routes.HOME) {
-                        popUpTo(navController.graph.findStartDestination().id) {
-                            saveState = true
-                        }
-                        launchSingleTop = true
-                        restoreState = true
-                    }
-                }
-            }
+            3 -> selectHomePage("movie")
 
             // Search
             1 -> {
+                TvFocusManager.activeScreen = TvFocusManager.ScreenTab.SEARCH
                 TvFocusManager.lastFocusedSearchCardId = null
+                TvFocusManager.searchLastCardRequester = null
                 if (currentRoute != Routes.SEARCH) {
+                    TvFocusManager.currentScreenContentRequester = null
                     navController.navigate(Routes.SEARCH) {
                         popUpTo(navController.graph.findStartDestination().id) {
                             saveState = true
@@ -252,7 +230,9 @@ fun MainScreen(
 
             // OTT
             4 -> {
+                TvFocusManager.activeScreen = TvFocusManager.ScreenTab.OTT
                 if (currentRoute != Routes.OTT) {
+                    TvFocusManager.currentScreenContentRequester = null
                     navController.navigate(Routes.OTT) {
                         popUpTo(navController.graph.findStartDestination().id) {
                             saveState = true
@@ -301,6 +281,7 @@ fun MainScreen(
                     composable(Routes.OTT) {
                         OttScreen(
                             onNavigateToHome = {
+                                TvFocusManager.clearHomeFocusState()
                                 onSelectTab(0)
                             }
                         )
@@ -365,7 +346,8 @@ fun MainScreen(
                         TvFocusManager.isUpdateDialogOpen = false
                         coroutineScope.launch {
                             repeat(12) { attempt ->
-                                val success = TvFocusManager.focusCarouselDirectly()
+                                val success = TvFocusManager.focusCarouselDirectly() ||
+                                    TvFocusManager.moveFocusToContent()
                                 if (success) return@launch
                                 delay(35L * (attempt + 1))
                             }

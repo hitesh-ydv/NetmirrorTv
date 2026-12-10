@@ -1,8 +1,8 @@
 package com.netmirror.netmirrortv.ui.components
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -11,10 +11,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -43,6 +39,7 @@ import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -50,6 +47,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -90,7 +88,22 @@ import androidx.tv.material3.Text
 import coil.compose.AsyncImage
 import coil.compose.AsyncImagePainter
 import com.netmirror.netmirrortv.utils.TvFocusManager
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
+
+private fun moveFocusToActiveContent(
+    coroutineScope: CoroutineScope,
+    waitForNextFrame: Boolean = false,
+) {
+    if (!waitForNextFrame && TvFocusManager.moveFocusToContent()) return
+    coroutineScope.launch {
+        if (waitForNextFrame) withFrameNanos { }
+        repeat(15) { attempt ->
+            if (TvFocusManager.moveFocusToContent()) return@launch
+            delay(5L * (attempt + 1))
+        }
+    }
+}
 
 /**
  * Data model for a single drawer destination.
@@ -126,7 +139,6 @@ private const val DRAWER_FOCUS_ANIM_DURATION = 20
 private val DRAWER_ANIM_EASING = FastOutSlowInEasing
 private val DRAWER_SCRIM_WIDTH = DRAWER_WIDTH_EXPANDED + 180.dp
 private val DRAWER_SELECTED_CONTAINER_COLOR = Color(0xFF3B3746)
-private val DRAWER_LOGO_PLACEHOLDER_COLOR = Color(0xFF2A2A2A)
 private val DRAWER_LOGO_SHAPE = RoundedCornerShape(6.dp)
 private val DRAWER_SCRIM_BRUSH = Brush.horizontalGradient(
     colorStops = arrayOf(
@@ -167,11 +179,10 @@ fun AppModalNavigationDrawer(
 
     // Tracks whether focus is anywhere inside the drawer (an item, or the
     // drawer container itself). Compose propagates `hasFocus` up to any
-    // ancestor of a focused node, so this flips to false the moment focus
-    // moves out to the carousel/content, and back to true on D-pad LEFT.
-    val hasActiveContentFocus = TvFocusManager.hasSavedContentFocus()
-
-    var drawerHasFocus by remember { mutableStateOf(!hasActiveContentFocus) }
+    // ancestor of a focused node, so this starts false so the drawer stays
+    // closed initially, flips to true on D-pad LEFT, and back to false the
+    // moment focus moves out to the carousel/content.
+    var drawerHasFocus by remember { mutableStateOf(false) }
     var isAccountFocused by remember { mutableStateOf(false) }
     val isDrawerExpanded = drawerHasFocus && !isAccountFocused
 
@@ -183,34 +194,15 @@ fun AppModalNavigationDrawer(
 
     val coroutineScope = rememberCoroutineScope()
 
-    // Ensure initial focus is on Home tab (index 0) on launch
-    LaunchedEffect(Unit) {
-        repeat(12) { attempt ->
-            val hasSavedContentFocus = TvFocusManager.hasSavedContentFocus()
-            if (hasSavedContentFocus) return@LaunchedEffect
-            val requester = focusRequesters.getOrNull(0)
-            if (requester != null) {
-                val focused = runCatching { requester.requestFocus() }.getOrDefault(false)
-                if (focused) return@LaunchedEffect
-            }
-            delay(50L * (attempt + 1))
+    DisposableEffect(Unit) {
+        onDispose {
+            TvFocusManager.isDrawerFocused = false
         }
     }
 
-    // FOCUS FIX:
-    // Only request focus into the drawer if the content area doesn't have an active/saved target.
     LaunchedEffect(selectedItemIndex, focusRequesters) {
         TvFocusManager.drawerRequesters = focusRequesters
         TvFocusManager.selectedDrawerRequester = focusRequesters.getOrNull(selectedItemIndex)
-        val hasSavedContentFocus = TvFocusManager.hasSavedContentFocus()
-        if (!hasSavedContentFocus) {
-            repeat(5) { attempt ->
-                val focused = runCatching { focusRequesters[selectedItemIndex].requestFocus() }
-                    .getOrDefault(false)
-                if (focused) return@LaunchedEffect
-                delay(50L * (attempt + 1))
-            }
-        }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -222,7 +214,10 @@ fun AppModalNavigationDrawer(
             modifier = Modifier
                 .fillMaxHeight()
                 .width(drawerWidth)
-                .onFocusChanged { drawerHasFocus = it.hasFocus }
+                .onFocusChanged {
+                    drawerHasFocus = it.hasFocus
+                    TvFocusManager.isDrawerFocused = it.hasFocus
+                }
                 .padding(horizontal = 16.dp, vertical = 15.dp)
                 .selectableGroup(),
 
@@ -255,13 +250,10 @@ fun AppModalNavigationDrawer(
                         selected = selectedItemIndex == originalIndex,
                         showLabel = isDrawerExpanded,
                         onClick = {
+                            drawerHasFocus = false
+                            TvFocusManager.isDrawerFocused = false
                             onItemSelected(originalIndex)
-                            coroutineScope.launch {
-                                repeat(12) { attempt ->
-                                    if (TvFocusManager.moveFocusToContent()) return@launch
-                                    delay(25L * (attempt + 1))
-                                }
-                            }
+                            moveFocusToActiveContent(coroutineScope, waitForNextFrame = true)
                         },
                         modifier = Modifier
                             .fillMaxWidth()
@@ -273,14 +265,7 @@ fun AppModalNavigationDrawer(
                             }
                             .onPreviewKeyEvent { event ->
                                 if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionRight) {
-                                    if (!TvFocusManager.moveFocusToContent()) {
-                                        coroutineScope.launch {
-                                            repeat(12) { attempt ->
-                                                if (TvFocusManager.moveFocusToContent()) return@launch
-                                                delay(25L * (attempt + 1))
-                                            }
-                                        }
-                                    }
+                                    moveFocusToActiveContent(coroutineScope)
                                     true
                                 } else {
                                     false
@@ -302,6 +287,10 @@ fun AppModalNavigationDrawer(
                 onClick = onAccountClick
             )
 
+        }
+
+        BackHandler(enabled = drawerHasFocus && !isAccountDialogOpen && !TvFocusManager.isUpdateDialogOpen) {
+            moveFocusToActiveContent(coroutineScope)
         }
 
     }
@@ -334,39 +323,12 @@ private fun DrawerScrim(visible: Boolean) {
  */
 @Composable
 private fun DrawerLogo(url: String?) {
-    AnimatedContent(
+    DrawerFadingLogo(
+        url = url,
+        contentDescription = null,
+        shape = DRAWER_LOGO_SHAPE,
         modifier = Modifier.padding(start = 10.dp),
-        targetState = url ?: "",
-        transitionSpec = {
-            (slideInHorizontally { it / 4 } + fadeIn())
-                .togetherWith(
-                    slideOutHorizontally { -it / 4 } + fadeOut()
-                )
-                .using(SizeTransform(clip = false))
-        },
-        label = "DrawerLogoAnimation"
-    ) { logo ->
-
-        // Starts false on every recomposition of this slot (new `logo`
-        // value from AnimatedContent), so the placeholder color shows again
-        // until Coil actually reports success — not just while `url` is null.
-        var isLoaded by remember(logo) { mutableStateOf(false) }
-
-        AsyncImage(
-            model = logo,
-            contentDescription = null,
-            onState = { state ->
-                isLoaded = state is AsyncImagePainter.State.Success
-            },
-            modifier = Modifier
-                .width(32.dp)
-                .height(32.dp)
-                .background(
-                    color = if (isLoaded) Color.Transparent else DRAWER_LOGO_PLACEHOLDER_COLOR,
-                    shape = DRAWER_LOGO_SHAPE,
-                )
-        )
-    }
+    )
 }
 
 /**
@@ -401,16 +363,6 @@ private fun DrawerAccountLogo(
         },
         animationSpec = tween(DRAWER_FOCUS_ANIM_DURATION),
         label = "accountLogoBorder"
-    )
-
-    val backgroundColor by animateColorAsState(
-        targetValue = when {
-            isFocused -> Color.White.copy(alpha = 0.22f)
-            isAccountActive -> Color(0xFFE50914).copy(alpha = 0.20f)
-            else -> Color.Transparent
-        },
-        animationSpec = tween(DRAWER_FOCUS_ANIM_DURATION),
-        label = "accountLogoBg"
     )
 
     val shape = RoundedCornerShape(3.dp)
@@ -470,21 +422,13 @@ private fun DrawerAccountLogo(
 //                scaleY = scale
 //            }
                 .clip(shape)
-                .background(backgroundColor)
                 .border(1.dp, borderColor, shape)
                 .clickable(onClick = onClick)
                 .onPreviewKeyEvent { event ->
                     if (event.type == KeyEventType.KeyDown) {
                         when (event.key) {
                             Key.DirectionRight -> {
-                                if (!TvFocusManager.moveFocusToContent()) {
-                                    coroutineScope.launch {
-                                        repeat(12) { attempt ->
-                                            if (TvFocusManager.moveFocusToContent()) return@launch
-                                            delay(25L * (attempt + 1))
-                                        }
-                                    }
-                                }
+                                moveFocusToActiveContent(coroutineScope)
                                 true
                             }
                             Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
@@ -498,25 +442,92 @@ private fun DrawerAccountLogo(
                 .focusable()
                 .padding(3.dp)
         ) {
-            var isLoaded by remember(url) { mutableStateOf(false) }
-
-            AsyncImage(
-                model = url,
+            DrawerFadingLogo(
+                url = url,
                 contentDescription = "My Account",
-                onState = { state ->
-                    isLoaded = state is AsyncImagePainter.State.Success
-                },
-                modifier = Modifier
-                    .width(32.dp)
-                    .height(32.dp)
-                    .clip(shape)
-                    .background(
-                        color = if (isLoaded) Color.Transparent else DRAWER_LOGO_PLACEHOLDER_COLOR,
-                        shape = shape,
-                    ),
-                contentScale = ContentScale.Crop
+                shape = shape,
+                contentScale = ContentScale.Crop,
             )
         }
+    }
+}
+
+/**
+ * Cross-fades between logo URLs without sliding, showing a shimmer effect while loading.
+ */
+@Composable
+private fun DrawerFadingLogo(
+    url: String?,
+    contentDescription: String?,
+    shape: Shape,
+    modifier: Modifier = Modifier,
+    contentScale: ContentScale = ContentScale.Fit,
+) {
+    AnimatedContent(
+        modifier = modifier,
+        targetState = url.orEmpty(),
+        transitionSpec = {
+            fadeIn(tween(DRAWER_ANIM_DURATION, easing = DRAWER_ANIM_EASING))
+                .togetherWith(
+                    fadeOut(tween(DRAWER_ANIM_DURATION, easing = DRAWER_ANIM_EASING))
+                )
+        },
+        label = "DrawerLogoFade",
+    ) { logoUrl ->
+        DrawerLogoImage(
+            model = logoUrl,
+            contentDescription = contentDescription,
+            shape = shape,
+            contentScale = contentScale,
+        )
+    }
+}
+
+/**
+ * Renders a 32.dp drawer logo slot with a shimmer effect while loading and no solid background.
+ */
+@Composable
+private fun DrawerLogoImage(
+    model: String?,
+    contentDescription: String?,
+    shape: Shape,
+    contentScale: ContentScale = ContentScale.Fit,
+) {
+    // Starts false for each new model value so the shimmer shows until Coil reports success.
+    var isLoaded by remember(model) { mutableStateOf(false) }
+    val imageAlpha by animateFloatAsState(
+        targetValue = if (isLoaded) 1f else 0f,
+        animationSpec = tween(DRAWER_ANIM_DURATION, easing = DRAWER_ANIM_EASING),
+        label = "drawerLogoImageAlpha",
+    )
+
+    Box(
+        modifier = Modifier
+            .width(32.dp)
+            .height(32.dp)
+            .clip(shape)
+    ) {
+        AnimatedVisibility(
+            visible = !isLoaded,
+            enter = fadeIn(tween(DRAWER_ANIM_DURATION, easing = DRAWER_ANIM_EASING)),
+            exit = fadeOut(tween(DRAWER_ANIM_DURATION, easing = DRAWER_ANIM_EASING)),
+        ) {
+            LocalShimmerBox(
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        AsyncImage(
+            model = model,
+            contentDescription = contentDescription,
+            onState = { state ->
+                isLoaded = state is AsyncImagePainter.State.Success
+            },
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { alpha = imageAlpha },
+            contentScale = contentScale,
+        )
     }
 }
 

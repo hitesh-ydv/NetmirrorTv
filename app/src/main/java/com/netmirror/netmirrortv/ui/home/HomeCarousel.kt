@@ -2,10 +2,13 @@ package com.netmirror.netmirrortv.ui.home
 
 import android.util.Log
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -74,8 +77,10 @@ import androidx.tv.material3.CarouselDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.rememberCarouselState
 import coil.compose.AsyncImage
+import coil.compose.AsyncImagePainter
 import coil.request.ImageRequest
 import coil.size.Size
+import com.netmirror.netmirrortv.ui.components.LocalShimmerBox
 import com.netmirror.netmirrortv.utils.Constants
 import com.netmirror.netmirrortv.utils.TvFocusManager
 
@@ -122,6 +127,15 @@ fun HomeCarousel(
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME, LocalLifecycleOwner.current) { restoreTick++ }
 
+    val carouselAlpha = remember(slider) { Animatable(0f) }
+    LaunchedEffect(slider) {
+        carouselAlpha.snapTo(0f)
+        carouselAlpha.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = 400, easing = FastOutSlowInEasing),
+        )
+    }
+
     AnimatedContent(
         targetState = wrapTransitionKey,
         transitionSpec = {
@@ -138,24 +152,39 @@ fun HomeCarousel(
             snapshotFlow { carouselState.activeItemIndex }.collect { savedActiveIndex = it }
         }
 
-        // Sticky focus restore. A single request is not enough: when returning from another screen the
-        // window / previous destination can clear focus AFTER our first successful request. So keep
-        // (cheaply) re-requesting for ~2.5s, until the user presses a key or leaves the carousel.
+        // Sticky focus restore. When returning from another screen or wrapping slides,
+        // re-request focus only while the carousel isn't already focused and neither the
+        // drawer nor a dialog has taken focus.
         LaunchedEffect(transitionKey, restoreTick) {
-            if (transitionKey == 0 && !TvFocusManager.isCarouselLastFocused) return@LaunchedEffect
+            if (transitionKey == 0 && (restoreTick == 0 || !TvFocusManager.isCarouselLastFocused)) {
+                return@LaunchedEffect
+            }
+            if (TvFocusManager.isDrawerFocused || TvFocusManager.isUpdateDialogOpen) {
+                return@LaunchedEffect
+            }
             userMoved = false
             var elapsed = 0L
-            while (elapsed < RestoreWindowMs && !userMoved &&
+            while (elapsed < RestoreWindowMs &&
+                !userMoved &&
+                !TvFocusManager.isDrawerFocused &&
+                !TvFocusManager.isUpdateDialogOpen &&
                 (transitionKey > 0 || TvFocusManager.isCarouselLastFocused)
             ) {
                 withFrameNanos { }
-                TvFocusManager.requestFocus(TvFocusManager.carousel)   // no-op when already focused
+                if (!isCarouselFocused) {
+                    TvFocusManager.requestFocus(TvFocusManager.carousel)
+                }
                 delay(RestoreStepMs)
                 elapsed += RestoreStepMs
             }
         }
 
-        Box(modifier = Modifier.fillMaxWidth().background(color = Color.Black)) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(color = Color.Black)
+                .graphicsLayer { alpha = carouselAlpha.value }
+        ) {
             Carousel(
                 itemCount = slider.size,
                 carouselState = carouselState,
@@ -206,15 +235,17 @@ fun HomeCarousel(
                             }
                             event.type == KeyEventType.KeyDown &&
                                     event.key == Key.DirectionDown -> {
-                                TvFocusManager.isCarouselLastFocused = false
                                 val rowZeroRequester = TvFocusManager.rowFocusRequesters[0]
                                 val focused = (TvFocusManager.focusFirstRow?.invoke() == true) ||
+                                        (TvFocusManager.rowFocusCallbacks[0]?.invoke() == true) ||
                                         TvFocusManager.requestFocus(rowZeroRequester) ||
                                         TvFocusManager.requestFocus(firstCardRequester) ||
                                         TvFocusManager.requestFocus(TvFocusManager.firstCardRequester)
                                 if (focused) {
+                                    TvFocusManager.isCarouselLastFocused = false
                                     true
                                 } else if (onDownPress != null) {
+                                    TvFocusManager.isCarouselLastFocused = false
                                     onDownPress()
                                     true
                                 } else {
@@ -226,7 +257,25 @@ fun HomeCarousel(
                     }
             ) { index ->
                 val item = slider[index]
+                var isBackdropLoaded by remember(item.img) { mutableStateOf(false) }
+                val scrimAlpha by animateFloatAsState(
+                    targetValue = if (isBackdropLoaded) 1f else 0f,
+                    animationSpec = tween(240),
+                    label = "carouselScrimAlpha",
+                )
+
                 Box(modifier = Modifier.fillMaxSize()) {
+                    AnimatedVisibility(
+                        visible = !isBackdropLoaded,
+                        enter = fadeIn(tween(240)),
+                        exit = fadeOut(tween(240)),
+                    ) {
+                        LocalShimmerBox(
+                            durationMillis = 1500,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+
                     // Optimized background image
                     AsyncImage(
                         model = remember(item.img, screenWidthPx, screenHeightPx, imgReferer) {
@@ -243,34 +292,18 @@ fun HomeCarousel(
                                 .build()
                         },
                         contentDescription = null,
+                        onState = { state ->
+                            isBackdropLoaded = state is AsyncImagePainter.State.Success
+                        },
                         modifier = Modifier
                             .fillMaxSize(),
                         contentScale = ContentScale.Crop,
                     )
 
-                    Box(
+                    HeroBackdropScrim(
                         modifier = Modifier
                             .fillMaxSize()
-                            .drawWithCache {
-                                val verticalGradient = Brush.verticalGradient(
-                                    0.0f to Color.Black.copy(alpha = 0.30f),
-                                    0.35f to Color.Transparent,
-                                    0.65f to Color.Transparent,
-                                    0.85f to Color.Black.copy(alpha = 0.78f),
-                                    1.0f to Color.Black,
-                                )
-                                val horizontalGradient = Brush.horizontalGradient(
-                                    0.0f to Color.Black,
-                                    0.20f to Color.Black.copy(alpha = 0.95f),
-                                    0.40f to Color.Black.copy(alpha = 0.75f),
-                                    0.65f to Color.Black.copy(alpha = 0.35f),
-                                    1.0f to Color.Transparent,
-                                )
-                                onDrawBehind {
-                                    drawRect(verticalGradient)
-                                    drawRect(horizontalGradient)
-                                }
-                            },
+                            .graphicsLayer { alpha = scrimAlpha },
                     )
 
                     Column(
@@ -324,6 +357,32 @@ private fun markCarouselFocused() {
     TvFocusManager.lastFocusedHomeCardId = null
     TvFocusManager.lastFocusedHomeRowPosition = null
     TvFocusManager.lastFocusedSearchCardId = null
+}
+
+@Composable
+private fun HeroBackdropScrim(modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier.drawWithCache {
+            val verticalGradient = Brush.verticalGradient(
+                0.0f to Color.Black.copy(alpha = 0.30f),
+                0.35f to Color.Transparent,
+                0.65f to Color.Transparent,
+                0.85f to Color.Black.copy(alpha = 0.78f),
+                1.0f to Color.Black,
+            )
+            val horizontalGradient = Brush.horizontalGradient(
+                0.0f to Color.Black,
+                0.20f to Color.Black.copy(alpha = 0.95f),
+                0.40f to Color.Black.copy(alpha = 0.75f),
+                0.65f to Color.Black.copy(alpha = 0.35f),
+                1.0f to Color.Transparent,
+            )
+            onDrawBehind {
+                drawRect(verticalGradient)
+                drawRect(horizontalGradient)
+            }
+        },
+    )
 }
 
 @Composable

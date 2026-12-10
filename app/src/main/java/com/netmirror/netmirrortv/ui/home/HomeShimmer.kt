@@ -1,12 +1,7 @@
 package com.netmirror.netmirrortv.ui.home
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -19,126 +14,96 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.State
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.netmirror.netmirrortv.ui.components.ShimmerBox
+import com.netmirror.netmirrortv.ui.components.ShimmerSweepState
+import com.netmirror.netmirrortv.ui.components.rememberShimmerSweepState
+import com.netmirror.netmirrortv.utils.TvFocusManager
+import kotlinx.coroutines.delay
 
-private const val ShimmerSlope = 0.35f
-private const val ShimmerDurationMs = 1500
 private const val HeroHeightFraction = 0.85f
-
-private val HeroShimmerColors = arrayOf(
-    0.0f to Color(0xFF0E0E0E),
-    0.30f to Color(0xFF141414),
-    0.50f to Color(0xFF1B1B1B),
-    0.70f to Color(0xFF141414),
-    1.0f to Color(0xFF0E0E0E),
-)
-
-private val ElementShimmerColors = arrayOf(
-    0.0f to Color(0xFF1C1C1C),
-    0.30f to Color(0xFF242424),
-    0.50f to Color(0xFF2F2F2F),
-    0.70f to Color(0xFF242424),
-    1.0f to Color(0xFF1C1C1C),
-)
-
-private enum class ShimmerTone(val colorStops: Array<Pair<Float, Color>>) {
-    HeroBackdrop(HeroShimmerColors),
-    Element(ElementShimmerColors),
-}
-
-@Immutable
-private class ShimmerSweepState(
-    val beamWidthPx: Float,
-    private val startXPx: Float,
-    private val endXPx: Float,
-    private val progressState: State<Float>,
-) {
-    fun currentX(): Float = startXPx + (endXPx - startXPx) * progressState.value
-}
-
-@Composable
-private fun rememberShimmerSweepState(
-    screenWidth: Dp,
-    screenHeight: Dp,
-): ShimmerSweepState {
-    val density = LocalDensity.current
-    val screenWidthPx = remember(density, screenWidth) {
-        with(density) { screenWidth.toPx() }.coerceAtLeast(1f)
-    }
-    val screenHeightPx = remember(density, screenHeight) {
-        with(density) { screenHeight.toPx() }.coerceAtLeast(1f)
-    }
-    val beamWidthPx = remember(screenWidthPx) {
-        (screenWidthPx * 0.45f).coerceAtLeast(100f)
-    }
-    val projectionWidthPx = beamWidthPx * (1f + ShimmerSlope * ShimmerSlope)
-    val startXPx = -projectionWidthPx - beamWidthPx * 0.1f
-    val endXPx = screenWidthPx + screenHeightPx * ShimmerSlope + beamWidthPx * 0.15f
-
-    val transition = rememberInfiniteTransition(label = "homeShimmer")
-    val progressState = transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = ShimmerDurationMs, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "homeShimmerProgress",
-    )
-
-    return remember(beamWidthPx, startXPx, endXPx, progressState) {
-        ShimmerSweepState(
-            beamWidthPx = beamWidthPx,
-            startXPx = startXPx,
-            endXPx = endXPx,
-            progressState = progressState,
-        )
-    }
-}
 
 /**
  * Displays a skeleton shimmer layout matching the HomeScreen hero banner and media rows
- * while home content is loading. Non-focusable so D-pad focus stays safely in the drawer.
+ * while home content is loading. Holds content-area focus without stealing it from the drawer
+ * when open, keeping the drawer closed initially on launch.
  */
 @Composable
-internal fun HomeLoadingShimmer() {
+internal fun HomeLoadingShimmer(
+    isDialogOpen: Boolean = false,
+) {
     val configuration = LocalConfiguration.current
     val screenWidth = configuration.screenWidthDp.dp
     val screenHeight = configuration.screenHeightDp.dp
     val shimmerState = rememberShimmerSweepState(screenWidth = screenWidth, screenHeight = screenHeight)
+    val shimmerFocusRequester = remember { FocusRequester() }
+
+    DisposableEffect(shimmerFocusRequester) {
+        TvFocusManager.currentScreenContentRequester = shimmerFocusRequester
+        onDispose {
+            if (TvFocusManager.currentScreenContentRequester === shimmerFocusRequester) {
+                TvFocusManager.currentScreenContentRequester = null
+            }
+        }
+    }
+
+    LaunchedEffect(isDialogOpen, shimmerFocusRequester) {
+        if (isDialogOpen || TvFocusManager.isDrawerFocused) return@LaunchedEffect
+        repeat(12) { attempt ->
+            if (isDialogOpen || TvFocusManager.isDrawerFocused) return@LaunchedEffect
+            withFrameNanos { }
+            if (TvFocusManager.requestFocus(shimmerFocusRequester)) return@LaunchedEffect
+            delay(30L * (attempt + 1))
+        }
+    }
 
     Column(
         verticalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .focusRequester(shimmerFocusRequester)
+            .focusable()
+            .onPreviewKeyEvent { event ->
+                if (event.type == KeyEventType.KeyDown) {
+                    when (event.key) {
+                        Key.DirectionLeft -> {
+                            TvFocusManager.moveFocusToDrawer()
+                            true
+                        }
+                        Key.DirectionUp,
+                        Key.DirectionDown,
+                        Key.DirectionRight,
+                        Key.DirectionCenter,
+                        Key.Enter,
+                        Key.NumPadEnter -> true
+                        else -> false
+                    }
+                } else {
+                    false
+                }
+            }
             .padding(start = 100.dp)
             .clipToBounds(),
     ) {
@@ -170,87 +135,11 @@ private fun ShimmerHeroBanner(
     shimmerState: ShimmerSweepState,
     modifier: Modifier = Modifier,
 ) {
-    Box(modifier = modifier.background(Color.Black)) {
-        ShimmerBox(
-            shimmerState = shimmerState,
-            tone = ShimmerTone.HeroBackdrop,
-            shape = RectangleShape,
-            modifier = Modifier.fillMaxSize(),
-        )
-
-        // Match HomeCarousel edge scrims so the hero blends cleanly into the black background.
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .drawWithCache {
-                    val verticalGradient = Brush.verticalGradient(
-                        0.0f to Color.Black.copy(alpha = 0.30f),
-                        0.35f to Color.Transparent,
-                        0.65f to Color.Transparent,
-                        0.85f to Color.Black.copy(alpha = 0.78f),
-                        1.0f to Color.Black,
-                    )
-                    val horizontalGradient = Brush.horizontalGradient(
-                        0.0f to Color.Black,
-                        0.20f to Color.Black.copy(alpha = 0.95f),
-                        0.40f to Color.Black.copy(alpha = 0.75f),
-                        0.65f to Color.Black.copy(alpha = 0.35f),
-                        1.0f to Color.Transparent,
-                    )
-                    onDrawBehind {
-                        drawRect(verticalGradient)
-                        drawRect(horizontalGradient)
-                    }
-                },
-        )
-
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(end = 120.dp, top = 24.dp, bottom = 40.dp)
-                .widthIn(max = 700.dp),
-        ) {
-            ShimmerBox(
-                shimmerState = shimmerState,
-                shape = RoundedCornerShape(8.dp),
-                modifier = Modifier
-                    .width(240.dp)
-                    .height(62.dp),
-            )
-            Spacer(Modifier.height(20.dp))
-            ShimmerBox(
-                shimmerState = shimmerState,
-                shape = RoundedCornerShape(4.dp),
-                modifier = Modifier
-                    .width(440.dp)
-                    .height(14.dp),
-            )
-            Spacer(Modifier.height(8.dp))
-            ShimmerBox(
-                shimmerState = shimmerState,
-                shape = RoundedCornerShape(4.dp),
-                modifier = Modifier
-                    .width(360.dp)
-                    .height(14.dp),
-            )
-            Spacer(Modifier.height(8.dp))
-            ShimmerBox(
-                shimmerState = shimmerState,
-                shape = RoundedCornerShape(4.dp),
-                modifier = Modifier
-                    .width(220.dp)
-                    .height(14.dp),
-            )
-            Spacer(Modifier.height(28.dp))
-            ShimmerBox(
-                shimmerState = shimmerState,
-                shape = RoundedCornerShape(8.dp),
-                modifier = Modifier
-                    .width(144.dp)
-                    .height(44.dp),
-            )
-        }
-    }
+    ShimmerBox(
+        shimmerState = shimmerState,
+        shape = RectangleShape,
+        modifier = modifier,
+    )
 }
 
 @Composable
@@ -312,43 +201,4 @@ private fun ShimmerMediaRow(
             }
         }
     }
-}
-
-@Composable
-private fun ShimmerBox(
-    shimmerState: ShimmerSweepState,
-    modifier: Modifier = Modifier,
-    shape: Shape = RectangleShape,
-    tone: ShimmerTone = ShimmerTone.Element,
-) {
-    var offsetInRoot by remember { mutableStateOf(Offset.Zero) }
-    val brush = remember(shimmerState.beamWidthPx, tone) {
-        Brush.linearGradient(
-            colorStops = tone.colorStops,
-            start = Offset.Zero,
-            end = Offset(shimmerState.beamWidthPx, shimmerState.beamWidthPx * ShimmerSlope),
-        )
-    }
-
-    Box(
-        modifier = modifier
-            .clip(shape)
-            .onGloballyPositioned { coordinates ->
-                val position = coordinates.positionInRoot()
-                if (offsetInRoot != position) {
-                    offsetInRoot = position
-                }
-            }
-            .drawBehind {
-                val dx = shimmerState.currentX() - offsetInRoot.x
-                val dy = -offsetInRoot.y
-                translate(left = dx, top = dy) {
-                    drawRect(
-                        brush = brush,
-                        topLeft = Offset(-dx, -dy),
-                        size = size,
-                    )
-                }
-            },
-    )
 }

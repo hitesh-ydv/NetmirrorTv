@@ -171,6 +171,7 @@ internal fun HomeMediaRow(
     appNavController: NavHostController,
     firstCardFocusRequester: FocusRequester? = null,
     onFirstCardRequester: ((FocusRequester) -> Unit)? = null, // callback for the first card's requester
+    onUpToCarousel: (() -> Unit)? = null,
     onDelete: ((String) -> Unit)? = null,
     onDeleteLastCard: ((rowPosition: Int) -> Unit)? = null,
 ) {
@@ -203,14 +204,54 @@ internal fun HomeMediaRow(
         }
     }
 
-    DisposableEffect(rowPosition, cardFocusRequesters) {
+    val rowState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
+    var rowHasFocus by remember { mutableStateOf(false) }
+
+    val focusRow: () -> Boolean = remember(cardFocusRequesters, rowState) {
+        {
+            val lastReq = cardFocusRequesters.getOrNull(lastFocusedIndex)
+            if (lastReq != null && TvFocusManager.requestFocus(lastReq)) {
+                true
+            } else {
+                val visibleIndex = rowState.firstVisibleItemIndex
+                val visibleReq = cardFocusRequesters.getOrNull(visibleIndex)
+                if (visibleReq != null && TvFocusManager.requestFocus(visibleReq)) {
+                    true
+                } else if (cardFocusRequesters.isNotEmpty() && TvFocusManager.requestFocus(cardFocusRequesters.first())) {
+                    true
+                } else if (cardFocusRequesters.isNotEmpty()) {
+                    coroutineScope.launch {
+                        rowState.scrollToItem(0)
+                        repeat(6) {
+                            if (cardFocusRequesters.firstOrNull()?.let { TvFocusManager.requestFocus(it) } == true) return@launch
+                            delay(30L)
+                        }
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+    }
+
+    DisposableEffect(rowPosition, cardFocusRequesters, focusRow) {
         if (rowPosition != null && cardFocusRequesters.isNotEmpty()) {
             val targetReq = cardFocusRequesters.getOrNull(lastFocusedIndex) ?: cardFocusRequesters.first()
             TvFocusManager.rowFocusRequesters[rowPosition] = targetReq
+            TvFocusManager.rowFocusCallbacks[rowPosition] = focusRow
+            if (rowPosition == 0) {
+                TvFocusManager.focusFirstRow = focusRow
+            }
         }
         onDispose {
             if (rowPosition != null) {
                 TvFocusManager.rowFocusRequesters.remove(rowPosition)
+                TvFocusManager.rowFocusCallbacks.remove(rowPosition)
+                if (rowPosition == 0 && TvFocusManager.focusFirstRow === focusRow) {
+                    TvFocusManager.focusFirstRow = null
+                }
             }
         }
     }
@@ -232,9 +273,6 @@ internal fun HomeMediaRow(
         }
     }
 
-    val rowState = rememberLazyListState()
-    val coroutineScope = rememberCoroutineScope()
-
     // ---- Focus restore after coming back from DetailsScreen (one effect per ROW, not per card) ----
     // Bumped on every ON_RESUME so the restore also runs when returning to an already-composed Home.
     var restoreTick by remember { mutableIntStateOf(0) }
@@ -244,7 +282,7 @@ internal fun HomeMediaRow(
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME, LocalLifecycleOwner.current) { restoreTick++ }
 
     LaunchedEffect(ids, cardFocusRequesters, rowPosition, restoreTick) {
-        if (TvFocusManager.isUpdateDialogOpen) return@LaunchedEffect
+        if (TvFocusManager.isUpdateDialogOpen || TvFocusManager.isDrawerFocused) return@LaunchedEffect
         val targetId = TvFocusManager.lastFocusedHomeCardId ?: return@LaunchedEffect
         val lastRow = TvFocusManager.lastFocusedHomeRowPosition
         if (lastRow != null && lastRow != rowPosition) return@LaunchedEffect
@@ -261,49 +299,20 @@ internal fun HomeMediaRow(
             rowState.scrollToItem(targetIndex)
         }
         // Sticky: the player/window may clear focus AFTER our first successful request, so keep
-        // re-requesting (a no-op while focused) for ~2.5s, until the user presses a key or focus
-        // moves to a different card (which changes lastFocusedHomeCardId).
+        // re-requesting only while the row isn't focused and drawer/dialogs aren't active.
         var elapsed = 0L
-        while (elapsed < RestoreWindowMs && !userMoved &&
+        while (elapsed < RestoreWindowMs &&
+            !userMoved &&
+            !TvFocusManager.isDrawerFocused &&
+            !TvFocusManager.isUpdateDialogOpen &&
             TvFocusManager.lastFocusedHomeCardId == targetId
         ) {
-            runCatching { requester.requestFocus() }
+            if (!rowHasFocus) {
+                TvFocusManager.requestFocus(requester)
+            }
             delay(RestoreStepMs)
             elapsed += RestoreStepMs
             withFrameNanos { }
-        }
-    }
-
-    if (rowPosition == 0) {
-        DisposableEffect(cardFocusRequesters, rowState) {
-            TvFocusManager.focusFirstRow = {
-                val lastReq = cardFocusRequesters.getOrNull(lastFocusedIndex)
-                if (lastReq != null && TvFocusManager.requestFocus(lastReq)) {
-                    true
-                } else {
-                    val visibleIndex = rowState.firstVisibleItemIndex
-                    val visibleReq = cardFocusRequesters.getOrNull(visibleIndex)
-                    if (visibleReq != null && TvFocusManager.requestFocus(visibleReq)) {
-                        true
-                    } else if (cardFocusRequesters.isNotEmpty() && TvFocusManager.requestFocus(cardFocusRequesters.first())) {
-                        true
-                    } else {
-                        coroutineScope.launch {
-                            rowState.scrollToItem(0)
-                            repeat(6) {
-                                if (cardFocusRequesters.firstOrNull()?.let { TvFocusManager.requestFocus(it) } == true) return@launch
-                                delay(30L)
-                            }
-                        }
-                        true
-                    }
-                }
-            }
-            onDispose {
-                if (TvFocusManager.focusFirstRow != null) {
-                    TvFocusManager.focusFirstRow = null
-                }
-            }
         }
     }
 
@@ -355,7 +364,8 @@ internal fun HomeMediaRow(
                 LazyRow(
                     state = rowState,
                     contentPadding = PaddingValues(start = RowStartPadding, end = RowEndPadding),
-                    horizontalArrangement = Arrangement.spacedBy(CardSpacing)
+                    horizontalArrangement = Arrangement.spacedBy(CardSpacing),
+                    modifier = Modifier.onFocusChanged { rowHasFocus = it.hasFocus }
                 ) {
                     itemsIndexed(
                         items = ids,
@@ -431,6 +441,7 @@ internal fun HomeMediaRow(
                             nextCardFocusRequester = if (index + 1 < cardFocusRequesters.size) cardFocusRequesters[index + 1] else null,
                             onFocused = onFocused,
                             onUserKey = onUserKey,
+                            onUpToCarousel = onUpToCarousel,
                             onDelete = handleDeleteCard,
                             appNavController = appNavController
                         )
@@ -466,6 +477,7 @@ private fun HomeMediaCard(
     nextCardFocusRequester: FocusRequester? = null,
     onFocused: () -> Unit,
     onUserKey: () -> Unit = {},
+    onUpToCarousel: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
     appNavController: NavHostController,
 ) {
@@ -535,7 +547,7 @@ private fun HomeMediaCard(
                     if (event.type == KeyEventType.KeyDown) {
                         when {
                             isContinueWatching && event.key == Key.DirectionRight -> {
-                                deleteFocusRequester.requestFocus()
+                                TvFocusManager.requestFocus(deleteFocusRequester)
                                 true
                             }
                             isContinueWatching && (event.key == Key.Delete || event.key == Key.Menu) -> {
@@ -547,7 +559,11 @@ private fun HomeMediaCard(
                                 true
                             }
                             isFirstRow && hasCarousel && event.key == Key.DirectionUp -> {
-                                TvFocusManager.carousel.requestFocus()
+                                if (onUpToCarousel != null) {
+                                    onUpToCarousel()
+                                } else {
+                                    TvFocusManager.focusCarouselDirectly()
+                                }
                                 true
                             }
                             else -> false
@@ -683,21 +699,31 @@ private fun HomeMediaCard(
                             }
                             event.type == KeyEventType.KeyDown &&
                                     (event.key == Key.DirectionLeft || event.key == Key.Back) -> {
-                                focusRequester.requestFocus()
+                                TvFocusManager.requestFocus(focusRequester)
                                 true
                             }
                             event.type == KeyEventType.KeyDown &&
                                     event.key == Key.DirectionRight -> {
-                                if (nextCardFocusRequester != null) {
-                                    nextCardFocusRequester.requestFocus()
+                                if (TvFocusManager.requestFocus(nextCardFocusRequester)) {
                                     true
                                 } else {
                                     false
                                 }
                             }
                             event.type == KeyEventType.KeyDown &&
+                                    event.key == Key.DirectionUp &&
+                                    isFirstRow &&
+                                    hasCarousel -> {
+                                if (onUpToCarousel != null) {
+                                    onUpToCarousel()
+                                } else {
+                                    TvFocusManager.focusCarouselDirectly()
+                                }
+                                true
+                            }
+                            event.type == KeyEventType.KeyDown &&
                                     event.key == Key.DirectionDown -> {
-                                focusRequester.requestFocus()
+                                TvFocusManager.requestFocus(focusRequester)
                                 true
                             }
                             else -> false

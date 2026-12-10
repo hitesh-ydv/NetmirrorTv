@@ -32,6 +32,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -41,6 +42,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -124,8 +129,7 @@ fun SearchScreen(
     var lastSearchedQuery by rememberSaveable { mutableStateOf<String?>(null) }
     val searchFieldFocusRequester = remember { FocusRequester() }
     val rowState = rememberLazyListState()
-
-    TvFocusManager.currentScreenContentRequester = searchFieldFocusRequester
+    var isSearchFieldFocused by remember { mutableStateOf(false) }
 
     val results = searchResult?.searchResult.orEmpty()
     val resultError = searchResult?.error.orEmpty()
@@ -133,13 +137,67 @@ fun SearchScreen(
     var lastFocusedIndex by remember(results) { mutableIntStateOf(0) }
     val coroutineScope = rememberCoroutineScope()
 
-    // Initial focus on search field only when there is no saved focused card
-    LaunchedEffect(Unit) {
-        if (TvFocusManager.lastFocusedSearchCardId == null) {
-            repeat(5) { attempt ->
-                val focused = runCatching { searchFieldFocusRequester.requestFocus() }.getOrDefault(false)
-                if (focused) return@LaunchedEffect
-                delay(50L * (attempt + 1))
+    var restoreTick by remember { mutableIntStateOf(0) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME, LocalLifecycleOwner.current) {
+        restoreTick++
+    }
+
+    DisposableEffect(searchFieldFocusRequester) {
+        TvFocusManager.activeScreen = TvFocusManager.ScreenTab.SEARCH
+        TvFocusManager.searchFieldRequester = searchFieldFocusRequester
+        TvFocusManager.currentScreenContentRequester = searchFieldFocusRequester
+        onDispose {
+            if (TvFocusManager.searchFieldRequester === searchFieldFocusRequester) {
+                TvFocusManager.searchFieldRequester = null
+            }
+            if (TvFocusManager.currentScreenContentRequester === searchFieldFocusRequester) {
+                TvFocusManager.currentScreenContentRequester = null
+            }
+            TvFocusManager.searchLastCardRequester = null
+        }
+    }
+
+    // Coordinated focus placement: restore last clicked search card when returning from DetailsScreen,
+    // otherwise focus the SearchField unless user has opened the drawer or a dialog.
+    LaunchedEffect(results, restoreTick) {
+        if (TvFocusManager.activeScreen != TvFocusManager.ScreenTab.SEARCH ||
+            TvFocusManager.isDrawerFocused ||
+            TvFocusManager.isUpdateDialogOpen
+        ) {
+            return@LaunchedEffect
+        }
+        val targetId = TvFocusManager.lastFocusedSearchCardId
+        if (targetId != null) {
+            val targetIndex = results.indexOfFirst { it.id == targetId }
+            if (targetIndex != -1) {
+                val targetReq = cardFocusRequesters.getOrNull(targetIndex)
+                if (targetReq != null) {
+                    TvFocusManager.searchLastCardRequester = targetReq
+                    withFrameNanos { }
+                    if (rowState.layoutInfo.totalItemsCount > 0 &&
+                        rowState.layoutInfo.visibleItemsInfo.none { it.index == targetIndex }
+                    ) {
+                        rowState.scrollToItem(targetIndex)
+                    }
+                    repeat(8) { attempt ->
+                        if (TvFocusManager.isDrawerFocused || TvFocusManager.isUpdateDialogOpen) {
+                            return@LaunchedEffect
+                        }
+                        if (TvFocusManager.requestFocus(targetReq)) return@LaunchedEffect
+                        delay(35L * (attempt + 1))
+                    }
+                    return@LaunchedEffect
+                }
+            }
+        }
+        if (!isSearchFieldFocused) {
+            withFrameNanos { }
+            repeat(8) { attempt ->
+                if (TvFocusManager.isDrawerFocused || TvFocusManager.isUpdateDialogOpen || isSearchFieldFocused) {
+                    return@LaunchedEffect
+                }
+                if (TvFocusManager.requestFocus(searchFieldFocusRequester)) return@LaunchedEffect
+                delay(35L * (attempt + 1))
             }
         }
     }
@@ -183,24 +241,28 @@ fun SearchScreen(
                 onQueryChange = {
                     query = it
                     TvFocusManager.lastFocusedSearchCardId = null
+                    TvFocusManager.searchLastCardRequester = null
                 },
                 focusRequester = searchFieldFocusRequester,
+                onFocusChanged = { focused ->
+                    isSearchFieldFocused = focused
+                },
                 onDownPressed = {
                     val lastReq = cardFocusRequesters.getOrNull(lastFocusedIndex)
-                    if (lastReq != null && runCatching { lastReq.requestFocus() }.isSuccess) {
+                    if (TvFocusManager.requestFocus(lastReq)) {
                         true
                     } else {
                         val visibleIndex = rowState.firstVisibleItemIndex
                         val visibleReq = cardFocusRequesters.getOrNull(visibleIndex)
-                        if (visibleReq != null && runCatching { visibleReq.requestFocus() }.isSuccess) {
+                        if (TvFocusManager.requestFocus(visibleReq)) {
                             true
-                        } else if (cardFocusRequesters.isNotEmpty() && runCatching { cardFocusRequesters.first().requestFocus() }.isSuccess) {
+                        } else if (TvFocusManager.requestFocus(cardFocusRequesters.firstOrNull())) {
                             true
                         } else if (cardFocusRequesters.isNotEmpty()) {
                             coroutineScope.launch {
                                 rowState.scrollToItem(0)
                                 repeat(6) {
-                                    if (cardFocusRequesters.firstOrNull()?.let { runCatching { it.requestFocus() }.isSuccess } == true) return@launch
+                                    if (TvFocusManager.requestFocus(cardFocusRequesters.firstOrNull())) return@launch
                                     delay(30L)
                                 }
                             }
@@ -322,10 +384,11 @@ fun SearchScreen(
                                             lastFocusedIndex = index
                                         },
                                         onUpPressed = {
-                                            searchFieldFocusRequester.requestFocus()
+                                            TvFocusManager.requestFocus(searchFieldFocusRequester)
                                         },
                                         onClick = {
                                             TvFocusManager.lastFocusedContentRequester = cardRequester
+                                            TvFocusManager.searchLastCardRequester = cardRequester
                                             TvFocusManager.lastFocusedSearchCardId = item.id
                                             TvFocusManager.lastFocusedHomeCardId = null
                                             TvFocusManager.lastFocusedHomeRowPosition = null
@@ -359,6 +422,7 @@ private fun SearchField(
     query: String,
     onQueryChange: (String) -> Unit,
     focusRequester: FocusRequester,
+    onFocusChanged: (Boolean) -> Unit = {},
     onDownPressed: () -> Boolean = { false }
 ) {
     var isFocused by remember { mutableStateOf(false) }
@@ -396,7 +460,11 @@ private fun SearchField(
                 .focusRequester(focusRequester)
                 .onFocusChanged { focusState ->
                     isFocused = focusState.isFocused
+                    onFocusChanged(focusState.isFocused)
                     if (focusState.isFocused) {
+                        TvFocusManager.searchFieldRequester = focusRequester
+                        TvFocusManager.lastFocusedSearchCardId = null
+                        TvFocusManager.searchLastCardRequester = null
                         TvFocusManager.lastFocusedContentRequester = focusRequester
                     }
                 }
@@ -440,37 +508,20 @@ private fun SearchResultCard(
     val cardFocusRequester = focusRequester ?: remember { FocusRequester() }
     val context = LocalContext.current
 
-    // Restore focus to this card if it was the last focused card when navigating back from DetailsScreen
-    LaunchedEffect(item.id) {
-        if (TvFocusManager.lastFocusedSearchCardId == item.id) {
-            repeat(5) { attempt ->
-                val focused = runCatching { cardFocusRequester.requestFocus() }.getOrDefault(false)
-                if (focused) return@LaunchedEffect
-                delay(50L * (attempt + 1))
-            }
-        }
-    }
-
     Box(
         modifier = Modifier
             .width(cardWidth)
             .aspectRatio(aspectRatio)
     ) {
         Card(
-            onClick = {
-                TvFocusManager.lastFocusedContentRequester = cardFocusRequester
-                TvFocusManager.lastFocusedSearchCardId = item.id
-                TvFocusManager.lastFocusedHomeCardId = null
-                TvFocusManager.lastFocusedHomeRowPosition = null
-                TvFocusManager.isCarouselLastFocused = false
-                onClick()
-            },
+            onClick = onClick,
             modifier = Modifier
                 .fillMaxSize()
                 .focusRequester(cardFocusRequester)
                 .onFocusChanged { focusState ->
                     if (focusState.isFocused) {
                         TvFocusManager.lastFocusedContentRequester = cardFocusRequester
+                        TvFocusManager.searchLastCardRequester = cardFocusRequester
                         TvFocusManager.lastFocusedSearchCardId = item.id
                         TvFocusManager.lastFocusedHomeCardId = null
                         TvFocusManager.lastFocusedHomeRowPosition = null

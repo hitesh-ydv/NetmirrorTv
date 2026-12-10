@@ -49,6 +49,7 @@ class HomeViewModel(
             try {
                 _loading.value = true
                 _error.value = null
+//                kotlinx.coroutines.delay(5000L) // temporary for testing
                 val result = repository.getHome(page)
                 _home.value = result
                 if (result == null) {
