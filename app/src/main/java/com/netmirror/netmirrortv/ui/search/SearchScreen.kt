@@ -1,10 +1,44 @@
 package com.netmirror.netmirrortv.ui.search
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
+import android.os.SystemClock
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.ui.zIndex
+import androidx.tv.material3.CardBorder
+import androidx.tv.material3.CardColors
+import androidx.tv.material3.CardScale
+import androidx.tv.material3.CardShape
+import com.netmirror.netmirrortv.ui.home.CenterBringIntoViewSpec
+import com.netmirror.netmirrortv.ui.home.RowCardShape
+import com.netmirror.netmirrortv.ui.home.resolveCardImageUrl
+import com.netmirror.netmirrortv.ui.theme.NetflixSansFontFamily
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,6 +68,7 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import com.netmirror.netmirrortv.ui.main.LocalMainScreenActive
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -91,21 +126,17 @@ import com.netmirror.netmirrortv.navigation.Routes
 import com.netmirror.netmirrortv.ui.components.AppToast
 import kotlinx.coroutines.delay
 
-private val RowCardShape = RoundedCornerShape(8.dp)
-private val CardBorderColor = Color(0xFFE50914)
-private val CardContainerColor = Color(0xFF1A1A1A)
-private val CardFocusedContainerColor = Color(0xFF262626)
-private const val CardFocusedScale = 1.04f
+// Search bar accent (glow, cursor, debounce line)
+private val SearchAccentColor = Color(0xFFE50914)
 
-// Centers the focused card in the row viewport
-@OptIn(ExperimentalFoundationApi::class)
-private object CenterBringIntoViewSpec : BringIntoViewSpec {
-    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
-        val itemCenter = offset + size / 2f
-        val containerCenter = containerSize / 2f
-        return itemCenter - containerCenter
-    }
-}
+// Card style is identical to HomeMediaRows (shape, spring scroll and URL resolver are imported from ui.home)
+private const val CardFocusedScale = 1.06f
+private val CardRingColor = Color.White
+private val CardRingWidth = 2.dp
+private val CardContainerColor = Color(0xFF202020)
+private val CardFocusedContainerColor = Color(0xFF303030)
+private const val PosterFadeMs = 180
+private const val FocusClickGuardMs = 400L
 
 // ---------------------------------------------------------------------------
 
@@ -136,11 +167,51 @@ fun SearchScreen(
     val cardFocusRequesters = remember(results) { results.map { FocusRequester() } }
     var lastFocusedIndex by remember(results) { mutableIntStateOf(0) }
     val coroutineScope = rememberCoroutineScope()
+    val debounceProgress = remember { Animatable(0f) }
+    var rowHasFocus by remember { mutableStateOf(false) }
+
+    // CardDefaults.border/colors are @Composable (they cache internally) -> build once, share across cards.
+    val cardBorder = CardDefaults.border(
+        focusedBorder = Border(
+            border = BorderStroke(width = CardRingWidth, color = CardRingColor),
+            shape = RowCardShape
+        )
+    )
+    val cardColors = CardDefaults.colors(
+        containerColor = CardContainerColor,
+        focusedContainerColor = CardFocusedContainerColor
+    )
+    val cardScale = remember { CardDefaults.scale(focusedScale = CardFocusedScale) }
+    val cardShape = remember { CardDefaults.shape(shape = RowCardShape) }
+    // Read only in graphicsLayer -> the heading fade never recomposes the screen.
+    val titleAlpha = animateFloatAsState(
+        targetValue = if (rowHasFocus) 1f else 0.7f,
+        animationSpec = tween(220),
+        label = "rowTitleAlpha"
+    )
 
     var restoreTick by remember { mutableIntStateOf(0) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME, LocalLifecycleOwner.current) {
         restoreTick++
     }
+
+    // MainScreen is kept alive under Details/Player. When it becomes active again, wait for the
+    // Details exit transition to finish, then re-run the focus restore below.
+    val mainActive = LocalMainScreenActive.current
+    var wasMainActive by remember { mutableStateOf(mainActive) }
+    LaunchedEffect(mainActive) {
+        if (!mainActive) {
+            wasMainActive = false
+        } else if (!wasMainActive) {
+            wasMainActive = true
+            delay(300L)
+            TvFocusManager.activeScreen = TvFocusManager.ScreenTab.SEARCH
+            restoreTick++
+        }
+    }
+
+    // True when ANY element of this screen (field, clear button, card) really holds focus.
+    var screenHasFocus by remember { mutableStateOf(false) }
 
     DisposableEffect(searchFieldFocusRequester) {
         TvFocusManager.activeScreen = TvFocusManager.ScreenTab.SEARCH
@@ -160,6 +231,14 @@ fun SearchScreen(
     // Coordinated focus placement: restore last clicked search card when returning from DetailsScreen,
     // otherwise focus the SearchField unless user has opened the drawer or a dialog.
     LaunchedEffect(results, restoreTick) {
+        // requestFocus() can report success and still lose focus (e.g. Details is still
+        // leaving), so only treat it as done once this screen really has focus.
+        suspend fun focusAndVerify(req: FocusRequester?): Boolean {
+            if (!TvFocusManager.requestFocus(req)) return false
+            withFrameNanos { }
+            delay(60L)
+            return screenHasFocus
+        }
         if (TvFocusManager.activeScreen != TvFocusManager.ScreenTab.SEARCH ||
             TvFocusManager.isDrawerFocused ||
             TvFocusManager.isUpdateDialogOpen
@@ -179,11 +258,11 @@ fun SearchScreen(
                     ) {
                         rowState.scrollToItem(targetIndex)
                     }
-                    repeat(8) { attempt ->
+                    repeat(12) { attempt ->
                         if (TvFocusManager.isDrawerFocused || TvFocusManager.isUpdateDialogOpen) {
                             return@LaunchedEffect
                         }
-                        if (TvFocusManager.requestFocus(targetReq)) return@LaunchedEffect
+                        if (focusAndVerify(targetReq)) return@LaunchedEffect
                         delay(35L * (attempt + 1))
                     }
                     return@LaunchedEffect
@@ -192,11 +271,11 @@ fun SearchScreen(
         }
         if (!isSearchFieldFocused) {
             withFrameNanos { }
-            repeat(8) { attempt ->
+            repeat(12) { attempt ->
                 if (TvFocusManager.isDrawerFocused || TvFocusManager.isUpdateDialogOpen || isSearchFieldFocused) {
                     return@LaunchedEffect
                 }
-                if (TvFocusManager.requestFocus(searchFieldFocusRequester)) return@LaunchedEffect
+                if (focusAndVerify(searchFieldFocusRequester)) return@LaunchedEffect
                 delay(35L * (attempt + 1))
             }
         }
@@ -214,15 +293,21 @@ fun SearchScreen(
     }
 
     // Debouncing on text input: wait 3.5s after typing stops before triggering search with loader.
+    // The progress line in the search bar fills during this window.
     LaunchedEffect(query) {
         if (query != lastSearchedQuery || searchResult == null) {
             if (query.isBlank()) {
+                debounceProgress.snapTo(0f)
                 lastSearchedQuery = ""
                 viewModel.search("")
             } else {
-                delay(3500L)
-                lastSearchedQuery = query
-                viewModel.search(query)
+                debounceProgress.snapTo(0f)
+                debounceProgress.animateTo(1f, tween(durationMillis = 3500, easing = LinearEasing))
+                if (query != lastSearchedQuery || searchResult == null) {
+                    lastSearchedQuery = query
+                    viewModel.search(query)
+                }
+                debounceProgress.snapTo(0f)
             }
         }
     }
@@ -233,6 +318,7 @@ fun SearchScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .onFocusChanged { screenHasFocus = it.hasFocus }
                 .background(Color.Black)
                 .padding(start = 100.dp, top = 30.dp, bottom = 30.dp)
         ) {
@@ -244,6 +330,14 @@ fun SearchScreen(
                     TvFocusManager.searchLastCardRequester = null
                 },
                 focusRequester = searchFieldFocusRequester,
+                onSearch = {
+                    if (query.isNotBlank() && query != lastSearchedQuery) {
+                        lastSearchedQuery = query
+                        viewModel.search(query)
+                    }
+                    coroutineScope.launch { debounceProgress.snapTo(0f) }
+                },
+                progress = { debounceProgress.value },
                 onFocusChanged = { focused ->
                     isSearchFieldFocused = focused
                 },
@@ -299,7 +393,8 @@ fun SearchScreen(
                             text = error ?: "Search Page Loading Fail, Retry after some times.",
                             color = MaterialTheme.colorScheme.error,
                             fontSize = 20.sp,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.Medium,
+                            fontFamily = NetflixSansFontFamily,
                             style = MaterialTheme.typography.titleMedium
                         )
                     }
@@ -317,7 +412,8 @@ fun SearchScreen(
                             text = if (displayedQuery.isBlank()) resultError else "No results found for \"$displayedQuery\"",
                             color = Color.White.copy(alpha = 0.85f),
                             fontSize = 20.sp,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.Medium,
+                            fontFamily = NetflixSansFontFamily,
                             style = MaterialTheme.typography.titleMedium
                         )
                     }
@@ -331,8 +427,11 @@ fun SearchScreen(
                         text = heading,
                         color = Color.White,
                         fontSize = 20.sp,
-                        fontWeight = FontWeight.Bold,
-                        style = MaterialTheme.typography.titleLarge
+                        fontWeight = FontWeight.Medium,
+                        fontFamily = NetflixSansFontFamily,
+                        modifier = Modifier
+                            .padding(start = RowStartPadding)
+                            .graphicsLayer { alpha = titleAlpha.value }
                     )
 
                     Spacer(Modifier.height(16.dp))
@@ -361,7 +460,9 @@ fun SearchScreen(
                                 state = rowState,
                                 horizontalArrangement = Arrangement.spacedBy(CardSpacing),
                                 contentPadding = PaddingValues(start = RowStartPadding, end = RowEndPadding),
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .onFocusChanged { rowHasFocus = it.hasFocus }
                             ) {
                                 itemsIndexed(
                                     items = results,
@@ -369,23 +470,26 @@ fun SearchScreen(
                                     contentType = { _, _ -> if (isPortraitRow) "portrait" else "landscape" }
                                 ) { index, item ->
                                     val cardRequester = cardFocusRequesters.getOrNull(index)
+                                    val onFocused: () -> Unit = remember(index) { { lastFocusedIndex = index } }
+                                    val onUp: () -> Unit = remember(searchFieldFocusRequester) {
+                                        { TvFocusManager.requestFocus(searchFieldFocusRequester) }
+                                    }
                                     SearchResultCard(
                                         item = item,
-                                        imageUrl = buildImageUrl(imgTemplate, item.id),
+                                        imageUrl = remember(imgTemplate, item.id) { resolveCardImageUrl(imgTemplate, item.id) },
                                         imgReferer = imgReferer,
-                                        isPortrait = isPortraitRow,
                                         isFirstInRow = index == 0,
                                         cardWidth = cardWidth,
                                         aspectRatio = aspectRatioValue,
                                         widthPx = widthPx,
                                         heightPx = heightPx,
+                                        border = cardBorder,
+                                        colors = cardColors,
+                                        scale = cardScale,
+                                        shape = cardShape,
                                         focusRequester = cardRequester,
-                                        onFocused = {
-                                            lastFocusedIndex = index
-                                        },
-                                        onUpPressed = {
-                                            TvFocusManager.requestFocus(searchFieldFocusRequester)
-                                        },
+                                        onFocused = onFocused,
+                                        onUpPressed = onUp,
                                         onClick = {
                                             TvFocusManager.lastFocusedContentRequester = cardRequester
                                             TvFocusManager.searchLastCardRequester = cardRequester
@@ -417,75 +521,217 @@ fun SearchScreen(
     }
 }
 
+private val SearchBarRadius = 8.dp
+private val SearchBarHeight = 50.dp
+private val BarIdleTop = Color(0xFF242424)
+private val BarIdleBottom = Color(0xFF181818)
+private val BarFocusTop = Color(0xFF333333)
+private val BarFocusBottom = Color(0xFF1E1E1E)
+
+/**
+ * Premium Netflix-TV style search bar.
+ *
+ * - Vertical gradient glass surface, hairline border when idle.
+ * - On focus: soft scale-up, red glow halo, bright accent border, brighter surface.
+ * - Thin accent progress line along the bottom fills during the debounce window, so the
+ *   user can see a search is about to fire.
+ *
+ * Everything animated is read only in draw / graphicsLayer lambdas (no recomposition
+ * while animating).
+ */
 @Composable
 private fun SearchField(
     query: String,
     onQueryChange: (String) -> Unit,
     focusRequester: FocusRequester,
     onFocusChanged: (Boolean) -> Unit = {},
-    onDownPressed: () -> Boolean = { false }
+    onDownPressed: () -> Boolean = { false },
+    onSearch: () -> Unit = {},
+    progress: () -> Float = { 0f }
 ) {
-    var isFocused by remember { mutableStateOf(false) }
+    var fieldFocused by remember { mutableStateOf(false) }
+    var clearFocused by remember { mutableStateOf(false) }
+    val active = fieldFocused || clearFocused
+    val keyboard = LocalSoftwareKeyboardController.current
 
-    Box(
-        modifier = Modifier.padding(end = 24.dp)
-    ){
-        TextField(
-            value = query,
-            onValueChange = onQueryChange,
-            placeholder = {
-                Text("Search movies & shows", color = Color.White.copy(alpha = 0.5f))
-            },
-            leadingIcon = {
-                Icon(
-                    imageVector = Icons.Default.Search,
-                    contentDescription = null,
-                    tint = if (isFocused) CardBorderColor else Color.White.copy(alpha = 0.7f)
-                )
-            },
-            singleLine = true,
-            shape = RoundedCornerShape(10.dp),
-            textStyle = MaterialTheme.typography.bodyLarge.copy(color = Color.White),
-            colors = TextFieldDefaults.colors(
-                focusedContainerColor = Color(0xFF1A1A1A),
-                unfocusedContainerColor = Color(0xFF141414),
-                focusedIndicatorColor = Color.Transparent,
-                unfocusedIndicatorColor = Color.Transparent,
-                cursorColor = CardBorderColor,
-                focusedTextColor = Color.White,
-                unfocusedTextColor = Color.White
-            ),
+    val focusFraction = animateFloatAsState(
+        targetValue = if (active) 1f else 0f,
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        label = "searchFocus"
+    )
+
+    Box(modifier = Modifier.padding(end = 24.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
-                .focusRequester(focusRequester)
-                .onFocusChanged { focusState ->
-                    isFocused = focusState.isFocused
-                    onFocusChanged(focusState.isFocused)
-                    if (focusState.isFocused) {
-                        TvFocusManager.searchFieldRequester = focusRequester
-                        TvFocusManager.lastFocusedSearchCardId = null
-                        TvFocusManager.searchLastCardRequester = null
-                        TvFocusManager.lastFocusedContentRequester = focusRequester
+                .height(SearchBarHeight)
+                .graphicsLayer {
+                    val s = 1f + 0.015f * focusFraction.value
+                    scaleX = s
+                    scaleY = s
+                    transformOrigin = TransformOrigin(0f, 0.5f)
+                }
+                .drawBehind {
+                    val f = focusFraction.value
+                    val radius = CornerRadius(SearchBarRadius.toPx())
+
+                    // Glow halo (3 soft rings)
+                    if (f > 0.01f) {
+                        for (i in 1..3) {
+                            val grow = i * 5.dp.toPx() * f
+                            drawRoundRect(
+                                color = SearchAccentColor.copy(alpha = 0.14f * f / i),
+                                topLeft = Offset(-grow, -grow),
+                                size = androidx.compose.ui.geometry.Size(
+                                    size.width + grow * 2f,
+                                    size.height + grow * 2f
+                                ),
+                                cornerRadius = CornerRadius(radius.x + grow),
+                                style = Stroke(width = 5.dp.toPx())
+                            )
+                        }
+                    }
+
+                    // Glass surface
+                    drawRoundRect(
+                        brush = Brush.verticalGradient(
+                            listOf(
+                                lerp(BarIdleTop, BarFocusTop, f),
+                                lerp(BarIdleBottom, BarFocusBottom, f)
+                            )
+                        ),
+                        cornerRadius = radius
+                    )
+
+                    // Border: hairline -> accent
+                    val w = (0.75f + 1.25f * f).dp.toPx()
+                    drawRoundRect(
+                        color = lerp(Color.White.copy(alpha = 0.10f), SearchAccentColor, f),
+                        topLeft = Offset(w / 2f, w / 2f),
+                        size = androidx.compose.ui.geometry.Size(size.width - w, size.height - w),
+                        cornerRadius = radius,
+                        style = Stroke(width = w)
+                    )
+
+                    // Debounce progress line
+                    val p = progress().coerceIn(0f, 1f)
+                    if (p > 0.001f) {
+                        val inset = 20.dp.toPx()
+                        val lineH = 2.dp.toPx()
+                        drawRoundRect(
+                            color = SearchAccentColor.copy(alpha = 0.9f),
+                            topLeft = Offset(inset, size.height - lineH - 4.dp.toPx()),
+                            size = androidx.compose.ui.geometry.Size(
+                                (size.width - inset * 2f) * p,
+                                lineH
+                            ),
+                            cornerRadius = CornerRadius(lineH / 2f)
+                        )
                     }
                 }
-                .border(
-                    width = if (isFocused) 2.dp else 0.dp,
-                    color = if (isFocused) CardBorderColor else Color.Transparent,
-                    shape = RoundedCornerShape(10.dp)
+                .padding(horizontal = 18.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.Search,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier
+                    .size(24.dp)
+                    .graphicsLayer { alpha = 0.55f + 0.45f * focusFraction.value }
+            )
+
+            Spacer(Modifier.width(14.dp))
+
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                if (query.isEmpty()) {
+                    Text(
+                        text = "Search for shows, movies, genres...",
+                        color = Color.White.copy(alpha = 0.5f),
+                        fontSize = 18.sp,
+                        fontFamily = NetflixSansFontFamily,
+                        maxLines = 1
+                    )
+                }
+                BasicTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(
+                        color = Color.White,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Medium,
+                        fontFamily = NetflixSansFontFamily
+                    ),
+                    cursorBrush = SolidColor(SearchAccentColor),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = {
+                        keyboard?.hide()
+                        onSearch()
+                    }),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focusRequester)
+                        .onFocusChanged { focusState ->
+                            fieldFocused = focusState.isFocused
+                            onFocusChanged(focusState.isFocused || clearFocused)
+                            if (focusState.isFocused) {
+                                TvFocusManager.searchFieldRequester = focusRequester
+                                TvFocusManager.lastFocusedSearchCardId = null
+                                TvFocusManager.searchLastCardRequester = null
+                                TvFocusManager.lastFocusedContentRequester = focusRequester
+                            }
+                        }
+                        .onPreviewKeyEvent { event ->
+                            when {
+                                event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown ->
+                                    onDownPressed()
+                                event.type == KeyEventType.KeyDown && event.key == Key.DirectionLeft -> {
+                                    TvFocusManager.moveFocusToDrawer()
+                                    true
+                                }
+                                else -> false
+                            }
+                        }
                 )
-                .onPreviewKeyEvent { event ->
-                    when {
-                        event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown -> {
-                            onDownPressed()
+            }
+
+            if (query.isNotEmpty()) {
+                Spacer(Modifier.width(12.dp))
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(if (clearFocused) Color.White else Color.White.copy(alpha = 0.12f))
+                        .onFocusChanged {
+                            clearFocused = it.isFocused
+                            onFocusChanged(fieldFocused || it.isFocused)
                         }
-                        event.type == KeyEventType.KeyDown && event.key == Key.DirectionLeft -> {
-                            TvFocusManager.moveFocusToDrawer()
-                            true
+                        .onPreviewKeyEvent { event ->
+                            if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown) {
+                                onDownPressed()
+                            } else {
+                                false
+                            }
                         }
-                        else -> false
-                    }
+                        .clickable {
+                            onQueryChange("")
+                            TvFocusManager.requestFocus(focusRequester)
+                        }
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Clear search",
+                        tint = if (clearFocused) Color.Black else Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
-        )
+            }
+        }
     }
 }
 
@@ -494,12 +740,15 @@ private fun SearchResultCard(
     item: SearchItem,
     imageUrl: String,
     imgReferer: String? = null,
-    isPortrait: Boolean,
     isFirstInRow: Boolean,
     cardWidth: Dp,
     aspectRatio: Float,
     widthPx: Int,
     heightPx: Int,
+    border: CardBorder,
+    colors: CardColors,
+    scale: CardScale,
+    shape: CardShape,
     focusRequester: FocusRequester? = null,
     onFocused: () -> Unit = {},
     onUpPressed: (() -> Unit)? = null,
@@ -508,18 +757,31 @@ private fun SearchResultCard(
     val cardFocusRequester = focusRequester ?: remember { FocusRequester() }
     val context = LocalContext.current
 
+    // Same guards as HomeMediaCard: ignore a click that lands right after the card gained focus.
+    var lastFocusGainTime by remember { mutableLongStateOf(0L) }
+    // Focused card is drawn above its neighbours so its scaled edge + ring are never clipped.
+    var isCardFocused by remember { mutableStateOf(false) }
+
     Box(
         modifier = Modifier
             .width(cardWidth)
             .aspectRatio(aspectRatio)
+            .zIndex(if (isCardFocused) 1f else 0f)
     ) {
         Card(
-            onClick = onClick,
+            onClick = {
+                if (SystemClock.uptimeMillis() - lastFocusGainTime < FocusClickGuardMs) {
+                    return@Card
+                }
+                onClick()
+            },
             modifier = Modifier
                 .fillMaxSize()
                 .focusRequester(cardFocusRequester)
                 .onFocusChanged { focusState ->
+                    isCardFocused = focusState.isFocused
                     if (focusState.isFocused) {
+                        lastFocusGainTime = SystemClock.uptimeMillis()
                         TvFocusManager.lastFocusedContentRequester = cardFocusRequester
                         TvFocusManager.searchLastCardRequester = cardFocusRequester
                         TvFocusManager.lastFocusedSearchCardId = item.id
@@ -529,37 +791,36 @@ private fun SearchResultCard(
                         onFocused()
                     }
                 }
-            .onPreviewKeyEvent { event ->
-                if (event.type == KeyEventType.KeyDown) {
-                    when {
-                        isFirstInRow && event.key == Key.DirectionLeft -> {
-                            TvFocusManager.moveFocusToDrawer()
-                            true
-                        }
-                        event.key == Key.DirectionUp -> {
-                            onUpPressed?.invoke()
-                            true
-                        }
-                        else -> false
+                .onPreviewKeyEvent { event ->
+                    // Swallow a stray Center/Enter KeyUp right after focus arrives (e.g. from the keyboard).
+                    if (event.type == KeyEventType.KeyUp &&
+                        (event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter) &&
+                        SystemClock.uptimeMillis() - lastFocusGainTime < FocusClickGuardMs
+                    ) {
+                        return@onPreviewKeyEvent true
                     }
-                } else {
-                    false
-                }
-            },
-            shape = CardDefaults.shape(shape = RowCardShape),
-            border = CardDefaults.border(
-                focusedBorder = Border(
-                    border = BorderStroke(width = 3.dp, color = CardBorderColor),
-                    shape = RowCardShape,
-                ),
-            ),
-            colors = CardDefaults.colors(
-                containerColor = CardContainerColor,
-                focusedContainerColor = CardFocusedContainerColor,
-            ),
-            scale = CardDefaults.scale(focusedScale = CardFocusedScale),
+                    if (event.type == KeyEventType.KeyDown) {
+                        when {
+                            isFirstInRow && event.key == Key.DirectionLeft -> {
+                                TvFocusManager.moveFocusToDrawer()
+                                true
+                            }
+                            event.key == Key.DirectionUp -> {
+                                onUpPressed?.invoke()
+                                true
+                            }
+                            else -> false
+                        }
+                    } else {
+                        false
+                    }
+                },
+            shape = shape,
+            border = border,
+            colors = colors,
+            scale = scale,
         ) {
-            Box(Modifier.fillMaxSize()) {
+            Box {
                 AsyncImage(
                     model = remember(imageUrl, widthPx, heightPx, imgReferer) {
                         ImageRequest.Builder(context)
@@ -573,7 +834,7 @@ private fun SearchResultCard(
                                 }
                                 setHeader("X-Requested-With", Constants.X_REQUESTED_WITH)
                             }
-                            .crossfade(false)
+                            .crossfade(PosterFadeMs)
                             .build()
                     },
                     contentDescription = item.title,
@@ -582,17 +843,5 @@ private fun SearchResultCard(
                 )
             }
         }
-    }
-}
-
-private fun buildImageUrl(template: String, id: String): String {
-    if (template.isEmpty()) return ""
-
-    val placeholder = Regex("-{4,}").find(template)?.value
-
-    return if (placeholder != null) {
-        template.replaceFirst(placeholder, id)
-    } else {
-        template
     }
 }

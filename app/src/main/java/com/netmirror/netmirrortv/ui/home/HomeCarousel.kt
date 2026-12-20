@@ -1,16 +1,16 @@
 package com.netmirror.netmirrortv.ui.home
 
-import android.util.Log
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -18,11 +18,13 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -42,23 +44,25 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.compose.runtime.setValue
-import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -69,11 +73,12 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Carousel
-import androidx.tv.material3.CarouselDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.rememberCarouselState
 import coil.compose.AsyncImage
@@ -83,6 +88,7 @@ import coil.size.Size
 import com.netmirror.netmirrortv.ui.components.LocalShimmerBox
 import com.netmirror.netmirrortv.utils.Constants
 import com.netmirror.netmirrortv.utils.TvFocusManager
+import com.netmirror.netmirrortv.ui.theme.NetflixSansFontFamily
 
 import androidx.navigation.NavHostController
 import com.netmirror.netmirrortv.navigation.Routes
@@ -112,9 +118,6 @@ fun HomeCarousel(
     val screenHeightPx = remember(density, configuration.screenHeightDp) {
         with(density) { configuration.screenHeightDp.dp.toPx() }.toInt()
     }
-    // For logos, we can use a smaller size (e.g., max width 800px, height 400px)
-    val logoWidthPx = 800
-    val logoHeightPx = 400
 
     var isCarouselFocused by remember { mutableStateOf(false) }
     var wrapTransitionKey by remember { mutableIntStateOf(0) }
@@ -132,15 +135,19 @@ fun HomeCarousel(
         carouselAlpha.snapTo(0f)
         carouselAlpha.animateTo(
             targetValue = 1f,
-            animationSpec = tween(durationMillis = 400, easing = FastOutSlowInEasing),
+            animationSpec = tween(durationMillis = 500, easing = FastOutSlowInEasing),
         )
     }
 
     AnimatedContent(
         targetState = wrapTransitionKey,
         transitionSpec = {
-            (fadeIn(tween(420)) + slideInHorizontally(tween(420)) { it / 12 })
-                .togetherWith(fadeOut(tween(320)) + slideOutHorizontally(tween(320)) { -it / 12 })
+            (fadeIn(tween(520, easing = FastOutSlowInEasing)) +
+                    slideInHorizontally(tween(520, easing = FastOutSlowInEasing)) { it / 14 })
+                .togetherWith(
+                    fadeOut(tween(320)) +
+                            slideOutHorizontally(tween(320)) { -it / 14 }
+                )
         },
         label = "carouselWrapTransition",
     ) { transitionKey ->
@@ -188,16 +195,18 @@ fun HomeCarousel(
             Carousel(
                 itemCount = slider.size,
                 carouselState = carouselState,
-                contentTransformStartToEnd =
-                    (fadeIn(tween(420)) + slideInHorizontally(tween(420)) { it / 12 })
-                        .togetherWith(
-                            fadeOut(tween(320)) + slideOutHorizontally(tween(320)) { -it / 12 }
-                        ),
-                contentTransformEndToStart =
-                    (fadeIn(tween(420)) + slideInHorizontally(tween(420)) { -it / 12 })
-                        .togetherWith(
-                            fadeOut(tween(320)) + slideOutHorizontally(tween(320)) { it / 12 }
-                        ),
+                contentTransformStartToEnd = HeroBackdropTransition,
+                contentTransformEndToStart = HeroBackdropTransition,
+                carouselIndicator = {
+                    HeroPageIndicator(
+                        itemCount = slider.size,
+                        activeIndex = carouselState.activeItemIndex,
+                        isFocused = isCarouselFocused,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = HeroSidePadding, bottom = HeroBottomPadding + 22.dp),
+                    )
+                },
                 modifier = Modifier
                     .fillMaxWidth()
                     .then(modifier)
@@ -256,19 +265,32 @@ fun HomeCarousel(
                         }
                     }
             ) { index ->
+                // Backdrop layer only. Text/info lives in HeroInfo below so the image can
+                // cross-fade cleanly while the copy swaps with its own staggered reveal.
                 val item = slider[index]
                 var isBackdropLoaded by remember(item.img) { mutableStateOf(false) }
                 val scrimAlpha by animateFloatAsState(
                     targetValue = if (isBackdropLoaded) 1f else 0f,
-                    animationSpec = tween(240),
+                    animationSpec = tween(300),
                     label = "carouselScrimAlpha",
                 )
 
-                Box(modifier = Modifier.fillMaxSize()) {
+                // Slow Ken Burns push-in on the active backdrop.
+                val zoom = remember(item.img) { Animatable(1f) }
+                LaunchedEffect(item.img) {
+                    if (EnableKenBurns) {
+                        zoom.animateTo(
+                            targetValue = 1.07f,
+                            animationSpec = tween(KenBurnsDurationMs, easing = LinearEasing),
+                        )
+                    }
+                }
+
+                Box(modifier = Modifier.fillMaxSize().clipToBounds()) {
                     AnimatedVisibility(
                         visible = !isBackdropLoaded,
                         enter = fadeIn(tween(240)),
-                        exit = fadeOut(tween(240)),
+                        exit = fadeOut(tween(300)),
                     ) {
                         LocalShimmerBox(
                             durationMillis = 1500,
@@ -296,7 +318,12 @@ fun HomeCarousel(
                             isBackdropLoaded = state is AsyncImagePainter.State.Success
                         },
                         modifier = Modifier
-                            .fillMaxSize(),
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = zoom.value
+                                scaleY = zoom.value
+                                transformOrigin = TransformOrigin(0.75f, 0.4f)
+                            },
                         contentScale = ContentScale.Crop,
                     )
 
@@ -305,51 +332,36 @@ fun HomeCarousel(
                             .fillMaxSize()
                             .graphicsLayer { alpha = scrimAlpha },
                     )
-
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(end = 120.dp, top = 24.dp, bottom = 40.dp)
-                            .widthIn(max = 700.dp),
-                    ) {
-                        // Optimized logo image
-                        AsyncImage(
-                            model = remember(item.namelogo, logoWidthPx, logoHeightPx, imgReferer) {
-                                ImageRequest.Builder(context)
-                                    .data(item.namelogo)
-                                    .size(Size(logoWidthPx, logoHeightPx))
-                                    .apply {
-                                        if (!imgReferer.isNullOrBlank()) {
-                                            setHeader("Referer", imgReferer)
-                                        }
-                                        setHeader("X-Requested-With", Constants.X_REQUESTED_WITH)
-                                    }
-                                    .crossfade(true)
-                                    .build()
-                            },
-                            contentDescription = null,
-                            modifier = Modifier.heightIn(max = 135.dp).wrapContentWidth(),
-                        )
-                        Spacer(Modifier.height(20.dp))
-                        Text(
-                            text = item.desc,
-                            modifier = Modifier.widthIn(max = 500.dp),
-                            color = Color.White.copy(alpha = 0.92f),
-                            fontSize = 16.sp,
-                            lineHeight = 22.sp,
-                            maxLines = 3,
-                        )
-                        Spacer(Modifier.height(28.dp))
-                        PlayHintChip()
-                    }
                 }
             }
+
+            // Info panel (logo, description, play button) layered over the carousel.
+            HeroInfo(
+                slider = slider,
+                activeIndex = carouselState.activeItemIndex.coerceIn(0, slider.lastIndex),
+                isFocused = isCarouselFocused,
+                imgReferer = imgReferer,
+            )
         }
     }
 }
 
 private const val RestoreWindowMs = 2500L
 private const val RestoreStepMs = 100L
+
+// --- Visual tuning knobs -----------------------------------------------------------------
+private const val EnableKenBurns = true          // set false on weak TV boxes to skip the slow zoom
+private const val KenBurnsDurationMs = 14_000
+private val HeroSidePadding = 8.dp
+private val HeroBottomPadding = 20.dp
+private const val LogoWidthPx = 800
+private const val LogoHeightPx = 400
+
+// New backdrop fades in over the old one (no dip to black), then the old one is dropped.
+private val HeroBackdropTransition: ContentTransform =
+    (fadeIn(tween(700, easing = FastOutSlowInEasing)) togetherWith
+            fadeOut(tween(250, delayMillis = 700)))
+        .apply { targetContentZIndex = 1f }
 
 private fun markCarouselFocused() {
     TvFocusManager.lastFocusedContentRequester = TvFocusManager.carousel
@@ -360,50 +372,222 @@ private fun markCarouselFocused() {
 }
 
 @Composable
+private fun BoxScope.HeroInfo(
+    slider: List<SliderItem>,
+    activeIndex: Int,
+    isFocused: Boolean,
+    imgReferer: String?,
+) {
+    val context = LocalContext.current
+    // Copy relaxes slightly when focus drops to the rows below, and comes back when focused.
+    val infoAlpha by animateFloatAsState(
+        targetValue = if (isFocused) 1f else 0.8f,
+        animationSpec = tween(300),
+        label = "heroInfoAlpha",
+    )
+
+    AnimatedContent(
+        targetState = activeIndex,
+        transitionSpec = {
+            (fadeIn(tween(320, delayMillis = 140)) togetherWith fadeOut(tween(160)))
+                .using(SizeTransform(clip = false) { _, _ -> snap() })
+        },
+        contentAlignment = Alignment.BottomStart,
+        label = "heroInfo",
+        modifier = Modifier
+            .align(Alignment.BottomStart)
+            .padding(start = HeroSidePadding, end = 120.dp, bottom = HeroBottomPadding)
+            .graphicsLayer { alpha = infoAlpha },
+    ) { index ->
+        val item = slider[index.coerceIn(0, slider.lastIndex)]
+
+        Column(modifier = Modifier.widthIn(max = 700.dp)) {
+            StaggeredReveal(delayMillis = 60) {
+                AsyncImage(
+                    model = remember(item.namelogo, imgReferer) {
+                        ImageRequest.Builder(context)
+                            .data(item.namelogo)
+                            .size(Size(LogoWidthPx, LogoHeightPx))
+                            .apply {
+                                if (!imgReferer.isNullOrBlank()) {
+                                    setHeader("Referer", imgReferer)
+                                }
+                                setHeader("X-Requested-With", Constants.X_REQUESTED_WITH)
+                            }
+                            .crossfade(true)
+                            .build()
+                    },
+                    contentDescription = null,
+                    alignment = Alignment.CenterStart,
+                    modifier = Modifier.heightIn(max = 135.dp).wrapContentWidth(),
+                )
+            }
+            Spacer(Modifier.height(20.dp))
+            StaggeredReveal(delayMillis = 160) {
+                Text(
+                    text = item.desc,
+                    modifier = Modifier.widthIn(max = 520.dp),
+                    color = Color.White.copy(alpha = 0.92f),
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Normal,
+                    fontFamily = NetflixSansFontFamily,
+                    lineHeight = 23.sp,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    style = TextStyle(
+                        shadow = Shadow(
+                            color = Color.Black.copy(alpha = 0.65f),
+                            offset = Offset(0f, 2f),
+                            blurRadius = 8f,
+                        )
+                    ),
+                )
+            }
+            Spacer(Modifier.height(28.dp))
+            StaggeredReveal(delayMillis = 260) {
+                PlayHintChip(isFocused = isFocused)
+            }
+        }
+    }
+}
+
+/** Fades + lifts its content into place after [delayMillis]; replays whenever it re-enters composition. */
+@Composable
+private fun StaggeredReveal(
+    delayMillis: Int,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    var visible by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { visible = true }
+    val progress by animateFloatAsState(
+        targetValue = if (visible) 1f else 0f,
+        animationSpec = tween(durationMillis = 520, delayMillis = delayMillis, easing = FastOutSlowInEasing),
+        label = "heroReveal",
+    )
+    Box(
+        modifier = modifier.graphicsLayer {
+            alpha = progress
+            translationY = (1f - progress) * 24.dp.toPx()
+        }
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun HeroPageIndicator(
+    itemCount: Int,
+    activeIndex: Int,
+    isFocused: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val indicatorAlpha by animateFloatAsState(
+        targetValue = if (isFocused) 1f else 0.55f,
+        animationSpec = tween(300),
+        label = "heroIndicatorAlpha",
+    )
+    Row(
+        modifier = modifier.graphicsLayer { alpha = indicatorAlpha },
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        repeat(itemCount) { i ->
+            val active = i == activeIndex
+            val pillWidth by animateDpAsState(
+                targetValue = if (active) 28.dp else 8.dp,
+                animationSpec = tween(350, easing = FastOutSlowInEasing),
+                label = "heroPillWidth",
+            )
+            val pillColor by animateColorAsState(
+                targetValue = if (active) Color.White else Color.White.copy(alpha = 0.35f),
+                animationSpec = tween(350),
+                label = "heroPillColor",
+            )
+            Box(
+                modifier = Modifier
+                    .width(pillWidth)
+                    .height(4.dp)
+                    .background(pillColor, RoundedCornerShape(50))
+            )
+        }
+    }
+}
+
+@Composable
 private fun HeroBackdropScrim(modifier: Modifier = Modifier) {
     Box(
         modifier = modifier.drawWithCache {
             val verticalGradient = Brush.verticalGradient(
-                0.0f to Color.Black.copy(alpha = 0.30f),
-                0.35f to Color.Transparent,
-                0.65f to Color.Transparent,
-                0.85f to Color.Black.copy(alpha = 0.78f),
-                1.0f to Color.Black,
+                0.00f to Color.Black.copy(alpha = 0.35f),
+                0.30f to Color.Transparent,
+                0.55f to Color.Transparent,
+                0.80f to Color.Black.copy(alpha = 0.70f),
+                1.00f to Color.Black,
             )
             val horizontalGradient = Brush.horizontalGradient(
-                0.0f to Color.Black,
-                0.20f to Color.Black.copy(alpha = 0.95f),
-                0.40f to Color.Black.copy(alpha = 0.75f),
-                0.65f to Color.Black.copy(alpha = 0.35f),
-                1.0f to Color.Transparent,
+                0.00f to Color.Black.copy(alpha = 0.96f),
+                0.25f to Color.Black.copy(alpha = 0.86f),
+                0.45f to Color.Black.copy(alpha = 0.55f),
+                0.65f to Color.Black.copy(alpha = 0.18f),
+                0.85f to Color.Transparent,
             )
             onDrawBehind {
-                drawRect(verticalGradient)
                 drawRect(horizontalGradient)
+                drawRect(verticalGradient)
             }
         },
     )
 }
 
+/**
+ * Visual-only "Play" button. The carousel itself owns focus, so this mirrors that state:
+ * solid white and slightly enlarged when the carousel is focused, a soft glass pill otherwise.
+ */
 @Composable
-private fun PlayHintChip() {
+private fun PlayHintChip(isFocused: Boolean) {
+    val scale by animateFloatAsState(
+        targetValue = if (isFocused) 1.06f else 1f,
+        animationSpec = tween(220, easing = FastOutSlowInEasing),
+        label = "playChipScale",
+    )
+    val container by animateColorAsState(
+        targetValue = if (isFocused) Color.White else Color.White.copy(alpha = 0.20f),
+        animationSpec = tween(220),
+        label = "playChipContainer",
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (isFocused) Color.Black else Color.White,
+        animationSpec = tween(220),
+        label = "playChipContent",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (isFocused) Color.White else Color.White.copy(alpha = 0.35f),
+        animationSpec = tween(220),
+        label = "playChipBorder",
+    )
+    val shape = RoundedCornerShape(8.dp)
+
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
-            .background(
-                color = Color.White,
-                shape = RoundedCornerShape(8.dp)
-            )
-            .padding(horizontal = 20.dp, vertical = 10.dp)
+//            .graphicsLayer {
+//                scaleX = scale
+//                scaleY = scale
+//                transformOrigin = TransformOrigin(0f, 0.5f)
+//            }
+            .background(color = container, shape = shape)
+            .border(width = 1.5.dp, color = borderColor, shape = shape)
+            .padding(horizontal = 18.dp, vertical = 8.dp)
     ) {
-        val contentColor = Color.Black
         Icon(Icons.Default.PlayArrow, contentDescription = null, tint = contentColor)
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(6.dp))
         Text(
             text = "Play Now",
             color = contentColor,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 16.sp
+            fontWeight = FontWeight.Medium,
+            fontFamily = NetflixSansFontFamily,
+            fontSize = 14.sp
         )
     }
 }

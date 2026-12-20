@@ -2,6 +2,11 @@ package com.netmirror.netmirrortv.ui.home
 
 import android.util.Log
 
+import androidx.compose.animation.core.AnimationSpec
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.State
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.withFrameNanos
 import androidx.lifecycle.Lifecycle
@@ -88,11 +94,21 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.foundation.relocation.BringIntoViewResponder
+import androidx.compose.foundation.relocation.bringIntoViewResponder
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.material3.Icon
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.drawBehind
+import com.netmirror.netmirrortv.ui.theme.NetflixSansFontFamily
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp as lerpColor
+import androidx.compose.ui.util.lerp
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.zIndex
 import androidx.navigation.NavHostController
@@ -105,8 +121,16 @@ private const val RestoreStepMs = 100L
 
 internal val RowCardShape = RoundedCornerShape(5)
 private val PosterPlaceholder = Regex("-{3,}")
-private const val CardFocusedScale = 1.04f
-private val CardBorderColor = Color(0xFFE50914)
+// Slightly bigger lift than before; neighbours are kept from covering it by the zIndex bump in HomeMediaCard.
+private const val CardFocusedScale = 1.06f
+// Clean white focus ring (Netflix-TV style). Swap for Color(0xFFE50914) to get the old red ring back.
+private val CardBorderColor = Color.White
+private val CardBorderWidth = 2.dp
+private val DeleteAccentColor = Color(0xFFE50914)
+// Continue Watching: show the delete chip only while its card (or the chip itself) is focused.
+private const val HideDeleteUntilFocused = true
+// Crossfade for posters on first load (memory-cache hits are not animated by Coil, so scrolling stays cheap).
+private const val PosterFadeMs = 180
 private val CardFocusedContainerColor = Color(0xFF303030)
 private val CardContainerColor = Color(0xFF202020)
 
@@ -152,6 +176,14 @@ internal fun resolveCardImageUrl(template: String?, id: String): String =
 // Centers the focused card in the viewport (horizontally in LazyRow and vertically in LazyColumn)
 @OptIn(ExperimentalFoundationApi::class)
 internal object CenterBringIntoViewSpec : BringIntoViewSpec {
+    // Compose's default scroll spring is very stiff, which reads as a snap when the focus jumps a card.
+    // A critically-damped, softer spring settles in ~0.2s with no overshoot, and it keeps its velocity
+    // when the target changes, so holding the D-pad glides instead of stuttering.
+    override val scrollAnimationSpec: AnimationSpec<Float> = spring(
+        dampingRatio = Spring.DampingRatioNoBouncy,
+        stiffness = 320f,
+    )
+
     override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
         val itemCenter = offset + size / 2f
         val containerCenter = containerSize / 2f
@@ -324,7 +356,7 @@ internal fun HomeMediaRow(
     // called inside remember { }.
     val cardBorder = CardDefaults.border(
         focusedBorder = Border(
-            border = BorderStroke(width = 3.dp, color = CardBorderColor),
+            border = BorderStroke(width = CardBorderWidth, color = CardBorderColor),
             shape = RowCardShape
         )
     )
@@ -335,6 +367,13 @@ internal fun HomeMediaRow(
     )
     val cardScale = remember { CardDefaults.scale(focusedScale = CardFocusedScale) }
     val cardShape = remember { CardDefaults.shape(shape = RowCardShape) }
+
+    // Drawn-phase read only (graphicsLayer) so the fade never recomposes the row.
+    val titleAlpha = animateFloatAsState(
+        targetValue = if (rowHasFocus) 1f else 0.7f,
+        animationSpec = tween(220),
+        label = "rowTitleAlpha",
+    )
 
     BoxWithConstraints(
         modifier = Modifier
@@ -356,7 +395,12 @@ internal fun HomeMediaRow(
                 text = row.cate,
                 color = Color.White,
                 fontSize = 20.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = FontWeight.Medium,
+                fontFamily = NetflixSansFontFamily,
+                // Lines the title up with the first card (the row has RowStartPadding).
+                modifier = Modifier
+                    .padding(start = RowStartPadding)
+                    .graphicsLayer { alpha = titleAlpha.value },
             )
             Spacer(Modifier.height(16.dp))
 
@@ -452,6 +496,7 @@ internal fun HomeMediaRow(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun HomeMediaCard(
     id: String,
@@ -509,11 +554,37 @@ private fun HomeMediaCard(
     }
 
     var lastFocusGainTime by remember { mutableLongStateOf(0L) }
+    // UI-only: tracks whether the Card itself holds focus (used for z-order and the delete chip).
+    var isCardFocused by remember { mutableStateOf(false) }
+
+    // Continue Watching: the tiny delete chip must not drive the vertical scroll (it used to centre the
+    // chip, i.e. the card's top-right corner, in the viewport). Any bring-into-view request coming from
+    // inside this card is widened to the whole card, so focusing the chip scrolls exactly like focusing the card.
+    var cardSize by remember { mutableStateOf(IntSize.Zero) }
+    val cardBringIntoViewResponder = remember(cardSize) {
+        object : BringIntoViewResponder {
+            override fun calculateRectForParent(localRect: Rect): Rect =
+                Rect(0f, 0f, cardSize.width.toFloat(), cardSize.height.toFloat())
+
+            override suspend fun bringChildIntoView(localRect: () -> Rect?) = Unit
+        }
+    }
 
     Box(
         modifier = Modifier
             .width(cardWidth)
             .aspectRatio(aspectRatio)
+            .then(
+                if (isContinueWatching) {
+                    Modifier
+                        .onSizeChanged { cardSize = it }
+                        .bringIntoViewResponder(cardBringIntoViewResponder)
+                } else {
+                    Modifier
+                }
+            )
+            // The focused card is drawn above its neighbours so its scaled edge + ring are never clipped.
+            .zIndex(if (isCardFocused || isDeleteFocused) 1f else 0f)
     ) {
 
         Card(
@@ -530,6 +601,7 @@ private fun HomeMediaCard(
                 .fillMaxSize()
                 .focusRequester(focusRequester)
                 .onFocusChanged { focusState ->
+                    isCardFocused = focusState.isFocused
                     if (focusState.isFocused) {
                         lastFocusGainTime = SystemClock.uptimeMillis()
                         onFocused()
@@ -593,7 +665,7 @@ private fun HomeMediaCard(
                                 }
                                 setHeader("X-Requested-With", Constants.X_REQUESTED_WITH)
                             }
-                            .crossfade(false)
+                            .crossfade(PosterFadeMs)
                             .build()
                     },
                     contentDescription = null,
@@ -623,7 +695,8 @@ private fun HomeMediaCard(
 
                 // Netflix-Style Continue Watching Bottom Scrim Gradient & Progress Bar
                 if (isContinueWatching) {
-                    val ratio = progressRatio ?: 0.35f
+                    val ratio = (progressRatio ?: 0.35f).coerceIn(0f, 1f)
+
                     val continueWatchingGradient = remember {
                         Brush.verticalGradient(
                             colors = listOf(
@@ -635,7 +708,7 @@ private fun HomeMediaCard(
                         )
                     }
 
-                    // Smooth bottom scrim gradient overlay
+                    // Bottom scrim gradient
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -644,19 +717,24 @@ private fun HomeMediaCard(
                             .background(continueWatchingGradient)
                     )
 
-                    // Netflix Red Progress Bar floating over the scrim
+                    // Netflix red progress bar
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .align(Alignment.BottomCenter)
-                            .padding(start = 10.dp, end = 10.dp, bottom = 10.dp)
-                            .height(6.dp)
+                            .padding(
+                                start = 10.dp,
+                                end = 10.dp,
+                                bottom = 10.dp
+                            )
+                            .height(4.dp)
                             .clip(RoundedCornerShape(50))
-                            .background(Color.White.copy(alpha = 0.25f))
+                            .background(Color.White.copy(alpha = 0.30f))
+                            .zIndex(1f)
                     ) {
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth(fraction = ratio.coerceIn(0.02f, 1f))
+                                .fillMaxWidth(ratio)
                                 .fillMaxHeight()
                                 .clip(RoundedCornerShape(50))
                                 .background(Color(0xFFE50914))
@@ -668,24 +746,43 @@ private fun HomeMediaCard(
 
         // TV-Focusable Delete button for Continue Watching cards (Top-Right)
         if (isContinueWatching) {
+            // State handles (not `by`): read only in graphicsLayer/drawBehind so the card never recomposes per frame.
+            val deleteFocusProgress = animateFloatAsState(
+                targetValue = if (isDeleteFocused) 1f else 0f,
+                animationSpec = tween(120),
+                label = "deleteFocusProgress",
+            )
+            val deleteVisibility = animateFloatAsState(
+                targetValue = if (!HideDeleteUntilFocused || isCardFocused || isDeleteFocused) 1f else 0f,
+                animationSpec = tween(160),
+                label = "deleteVisibility",
+            )
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(top = 8.dp, end = 8.dp)
+                    .padding(top = 5.dp, end = 5.dp)
                     .focusRequester(deleteFocusRequester)
                     .onFocusChanged { isDeleteFocused = it.isFocused }
                     .focusable()
-                    .scale(if (isDeleteFocused) 1.25f else 1.0f)
-                    .size(28.dp)
+                    .graphicsLayer {
+                        val visibility = deleteVisibility.value
+                        val chipScale = lerp(0.85f, 1f, visibility) * lerp(1f, 1.1f, deleteFocusProgress.value)
+                        scaleX = chipScale
+                        scaleY = chipScale
+                        alpha = visibility
+                    }
+                    .size(32.dp)
                     .clip(CircleShape)
-                    .background(
-                        if (isDeleteFocused) Color.White else Color(0xFF141414).copy(alpha = 0.85f)
-                    )
-                    .border(
-                        width = if (isDeleteFocused) 2.dp else 1.dp,
-                        color = if (isDeleteFocused) Color(0xFFE50914) else Color.White.copy(alpha = 0.45f),
-                        shape = CircleShape
-                    )
+                    .drawBehind {
+                        val f = deleteFocusProgress.value
+                        drawCircle(color = lerpColor(Color(0xFF0B0B0B).copy(alpha = 0.78f), Color.White, f))
+                        val strokeWidth = lerp(1.dp.toPx(), 2.5.dp.toPx(), f)
+                        drawCircle(
+                            color = lerpColor(Color.White.copy(alpha = 0.55f), DeleteAccentColor, f),
+                            radius = (size.minDimension - strokeWidth) / 2f,
+                            style = Stroke(width = strokeWidth),
+                        )
+                    }
                     .onPreviewKeyEvent { event ->
                         when {
                             event.type == KeyEventType.KeyDown &&
@@ -736,12 +833,7 @@ private fun HomeMediaCard(
                     .zIndex(4f),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = Icons.Default.Delete,
-                    contentDescription = "Remove from Continue Watching",
-                    tint = if (isDeleteFocused) Color(0xFFE50914) else Color.White,
-                    modifier = Modifier.size(16.dp)
-                )
+                DeleteGlyph(focusProgress = deleteFocusProgress)
             }
         }
 
@@ -758,4 +850,15 @@ private fun HomeMediaCard(
             )
         }
     }
+}
+
+/** Isolated so the tint animation only recomposes this icon, not the whole card. */
+@Composable
+private fun DeleteGlyph(focusProgress: State<Float>) {
+    Icon(
+        imageVector = Icons.Default.Delete,
+        contentDescription = "Remove from Continue Watching",
+        tint = lerpColor(Color.White, DeleteAccentColor, focusProgress.value),
+        modifier = Modifier.size(18.dp)
+    )
 }

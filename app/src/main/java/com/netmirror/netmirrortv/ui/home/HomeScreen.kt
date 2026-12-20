@@ -2,6 +2,7 @@ package com.netmirror.netmirrortv.ui.home
 
 import android.app.Activity
 import androidx.activity.compose.BackHandler
+import com.netmirror.netmirrortv.ui.main.LocalMainScreenActive
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
@@ -54,7 +55,7 @@ fun HomeScreen(
         onDispose { }
     }
 
-    BackHandler {
+    BackHandler(enabled = LocalMainScreenActive.current) {
         showExitDialog = true
     }
 
@@ -246,7 +247,9 @@ fun HomeScreen(
         LazyColumn(
             state = listState,
             verticalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(bottom = screenHeight * 0.5f),
+            // No extra bottom padding: the list stops scrolling when the last row reaches the bottom edge,
+            // instead of leaving a half-screen gap so the last row could be centred.
+            contentPadding = PaddingValues(bottom = 0.dp),
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black)

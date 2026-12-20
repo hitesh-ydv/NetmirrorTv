@@ -3,10 +3,10 @@ package com.netmirror.netmirrortv.ui.components
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -46,21 +47,26 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.State
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
@@ -69,6 +75,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -90,6 +98,8 @@ import coil.compose.AsyncImagePainter
 import com.netmirror.netmirrortv.utils.TvFocusManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
+import com.netmirror.netmirrortv.ui.theme.NetflixSansFontFamily
 
 private fun moveFocusToActiveContent(
     coroutineScope: CoroutineScope,
@@ -135,10 +145,19 @@ private val DRAWER_ITEM_CORNER_RADIUS = 12.dp
 private val DRAWER_ITEM_SHAPE = RoundedCornerShape(DRAWER_ITEM_CORNER_RADIUS)
 private val DRAWER_ICON_SIZE = 24.dp
 private const val DRAWER_ANIM_DURATION = 220
-private const val DRAWER_FOCUS_ANIM_DURATION = 20
+// Open is a touch slower + decelerates (feels responsive), close is quicker so content is never kept waiting.
+private const val DRAWER_EXPAND_DURATION = 240
+private const val DRAWER_COLLAPSE_DURATION = 190
+// 110ms: fast enough for D-pad repeat, long enough to read as a smooth ease instead of a snap.
+private const val DRAWER_FOCUS_ANIM_DURATION = 110
 private val DRAWER_ANIM_EASING = FastOutSlowInEasing
+private val DRAWER_EXPAND_EASING = CubicBezierEasing(0.2f, 0f, 0f, 1f)
 private val DRAWER_SCRIM_WIDTH = DRAWER_WIDTH_EXPANDED + 180.dp
-private val DRAWER_SELECTED_CONTAINER_COLOR = Color(0xFF3B3746)
+// Colors are all white-based so the transparent -> white focus fade never passes through a gray/black tint.
+private val DRAWER_IDLE_CONTAINER_COLOR = Color(0x00FFFFFF)
+private val DRAWER_SELECTED_CONTAINER_COLOR = Color(0x1FFFFFFF)
+private val DRAWER_IDLE_CONTENT_COLOR = Color(0xFFB3B3B3)
+private val DRAWER_ACCENT_COLOR = Color(0xFFE50914)
 private val DRAWER_LOGO_SHAPE = RoundedCornerShape(6.dp)
 private val DRAWER_SCRIM_BRUSH = Brush.horizontalGradient(
     colorStops = arrayOf(
@@ -186,10 +205,15 @@ fun AppModalNavigationDrawer(
     var isAccountFocused by remember { mutableStateOf(false) }
     val isDrawerExpanded = drawerHasFocus && !isAccountFocused
 
-    val drawerWidth by animateDpAsState(
-        targetValue = if (isDrawerExpanded) DRAWER_WIDTH_EXPANDED else DRAWER_WIDTH_COLLAPSED,
-        animationSpec = tween(DRAWER_ANIM_DURATION, easing = DRAWER_ANIM_EASING),
-        label = "drawerWidth"
+    // One 0f..1f progress drives width, scrim and labels. It is kept as a State (not `by`) and only
+    // read inside layout/draw lambdas, so the animation never recomposes the drawer or `content()`.
+    val expandProgress = animateFloatAsState(
+        targetValue = if (isDrawerExpanded) 1f else 0f,
+        animationSpec = tween(
+            durationMillis = if (isDrawerExpanded) DRAWER_EXPAND_DURATION else DRAWER_COLLAPSE_DURATION,
+            easing = if (isDrawerExpanded) DRAWER_EXPAND_EASING else DRAWER_ANIM_EASING,
+        ),
+        label = "drawerExpandProgress"
     )
 
     val coroutineScope = rememberCoroutineScope()
@@ -208,12 +232,28 @@ fun AppModalNavigationDrawer(
     Box(modifier = Modifier.fillMaxSize()) {
         // Content sits underneath the drawer.
         content()
-        DrawerScrim(visible = isDrawerExpanded)
+        DrawerScrim(progress = expandProgress)
         // The drawer itself — plain Column, fully custom + animated width.
         Column(
             modifier = Modifier
                 .fillMaxHeight()
-                .width(drawerWidth)
+                .layout { measurable, constraints ->
+                    // Width is resolved in the layout phase: no recomposition per animation frame.
+                    val width = lerp(
+                        DRAWER_WIDTH_COLLAPSED,
+                        DRAWER_WIDTH_EXPANDED,
+                        expandProgress.value,
+                    ).roundToPx()
+                    val placeable = measurable.measure(
+                        Constraints(
+                            minWidth = width,
+                            maxWidth = width,
+                            minHeight = constraints.minHeight,
+                            maxHeight = constraints.maxHeight,
+                        )
+                    )
+                    layout(width, placeable.height) { placeable.place(0, 0) }
+                }
                 .onFocusChanged {
                     drawerHasFocus = it.hasFocus
                     TvFocusManager.isDrawerFocused = it.hasFocus
@@ -248,7 +288,7 @@ fun AppModalNavigationDrawer(
                     CustomNavDrawerItem(
                         item = item,
                         selected = selectedItemIndex == originalIndex,
-                        showLabel = isDrawerExpanded,
+                        expandProgress = expandProgress,
                         onClick = {
                             drawerHasFocus = false
                             TvFocusManager.isDrawerFocused = false
@@ -302,19 +342,18 @@ fun AppModalNavigationDrawer(
  * (during the fade in/out) never touches the rest of the drawer tree.
  */
 @Composable
-private fun DrawerScrim(visible: Boolean) {
-    AnimatedVisibility(
-        visible = visible,
-        enter = fadeIn(tween(DRAWER_ANIM_DURATION)),
-        exit = fadeOut(tween(DRAWER_ANIM_DURATION)),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxHeight()
-                .width(DRAWER_SCRIM_WIDTH)
-                .background(DRAWER_SCRIM_BRUSH)
-        )
-    }
+private fun DrawerScrim(progress: State<Float>) {
+    // Always composed; fades with the same progress as the drawer width so both move in lockstep.
+    Box(
+        modifier = Modifier
+            .fillMaxHeight()
+            .width(DRAWER_SCRIM_WIDTH)
+            .graphicsLayer {
+                alpha = progress.value
+                compositingStrategy = CompositingStrategy.ModulateAlpha
+            }
+            .background(DRAWER_SCRIM_BRUSH)
+    )
 }
 
 /**
@@ -422,7 +461,7 @@ private fun DrawerAccountLogo(
 //                scaleY = scale
 //            }
                 .clip(shape)
-                .border(1.dp, borderColor, shape)
+                .border(2.dp, borderColor, shape)
                 .clickable(onClick = onClick)
                 .onPreviewKeyEvent { event ->
                     if (event.type == KeyEventType.KeyDown) {
@@ -651,20 +690,18 @@ private class TooltipShape(
 
 /**
  * Drop-in replacement for androidx.tv.material3.NavigationDrawerItem.
- * Plain Row + manual focus/selected color handling, so width, height,
- * corner radius, colors, etc. are all just normal Modifiers you control.
+ * Plain Row + manual focus/selected color handling.
  *
- * The label collapses away (fade + horizontal shrink) whenever [showLabel]
- * is false, leaving just the icon at a fixed size — driven by whether the
- * drawer as a whole currently has focus. Item background/text color changes
- * transition quickly between focus and selection states, while the drawer's
- * overall width transition remains the primary motion.
+ * [expandProgress] (0f = collapsed, 1f = expanded) is only read in layout/draw lambdas, so the
+ * label never gets re-measured or recomposed while the drawer animates. The label is always laid
+ * out at its natural width and simply clipped by the item while collapsed, so text never reflows
+ * or ellipsizes mid-transition.
  */
 @Composable
 private fun CustomNavDrawerItem(
     item: NavDrawerItem,
     selected: Boolean,
-    showLabel: Boolean,
+    expandProgress: State<Float>,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -673,31 +710,30 @@ private fun CustomNavDrawerItem(
     val targetContainerColor = when {
         isFocused -> Color.White
         selected -> DRAWER_SELECTED_CONTAINER_COLOR
-        else -> Color.Transparent
+        else -> DRAWER_IDLE_CONTAINER_COLOR
     }
 
     val targetContentColor = when {
         isFocused -> Color.Black
         selected -> Color.White
-        else -> Color.Gray
+        else -> DRAWER_IDLE_CONTENT_COLOR
     }
 
-    val containerColor by animateColorAsState(
+    // Container + accent are State (not `by`) and read inside drawBehind -> draw phase only.
+    val containerColor = animateColorAsState(
         targetValue = targetContainerColor,
         animationSpec = tween(DRAWER_FOCUS_ANIM_DURATION),
         label = "drawerItemContainerColor",
+    )
+    val accentAlpha = animateFloatAsState(
+        targetValue = if (selected && !isFocused) 1f else 0f,
+        animationSpec = tween(DRAWER_FOCUS_ANIM_DURATION),
+        label = "drawerItemAccent",
     )
     val contentColor by animateColorAsState(
         targetValue = targetContentColor,
         animationSpec = tween(DRAWER_FOCUS_ANIM_DURATION),
         label = "drawerItemContentColor",
-    )
-
-    // 👇 Animate the icon offset from 0 (expanded) to 2.dp (collapsed)
-    val iconOffset by animateDpAsState(
-        targetValue = if (showLabel) 0.dp else 2.dp,  // 2.dp = (collapsed width - padding - iconSize)/2
-        animationSpec = tween(DRAWER_ANIM_DURATION, easing = DRAWER_ANIM_EASING),
-        label = "iconOffset"
     )
 
     val interactionSource = remember { MutableInteractionSource() }
@@ -706,7 +742,20 @@ private fun CustomNavDrawerItem(
         modifier = modifier
             .height(DRAWER_ITEM_HEIGHT)
             .clip(DRAWER_ITEM_SHAPE)
-            .background(containerColor)
+            .drawBehind {
+                drawRect(containerColor.value)
+                val accent = accentAlpha.value
+                if (accent > 0f) {
+                    val barWidth = 3.dp.toPx()
+                    val barHeight = 20.dp.toPx()
+                    drawRoundRect(
+                        color = DRAWER_ACCENT_COLOR.copy(alpha = accent),
+                        topLeft = Offset(4.dp.toPx(), (size.height - barHeight) / 2f),
+                        size = Size(barWidth, barHeight),
+                        cornerRadius = CornerRadius(barWidth / 2f),
+                    )
+                }
+            }
             .onFocusChanged { isFocused = it.isFocused }
             .clickable(
                 interactionSource = interactionSource,
@@ -723,24 +772,29 @@ private fun CustomNavDrawerItem(
             tint = contentColor,
             modifier = Modifier
                 .requiredSize(DRAWER_ICON_SIZE)
-                .offset(x = iconOffset),  // 👈 smooth shift when collapsing
+                // 0 (expanded) -> 2.dp (collapsed) keeps the icon centered in the narrow rail.
+                .offset { IntOffset(((1f - expandProgress.value) * 2.dp.toPx()).roundToInt(), 0) },
         )
 
-        AnimatedVisibility(
-            visible = showLabel,
-            enter = fadeIn(tween(DRAWER_ANIM_DURATION)),
-            exit = fadeOut(tween(DRAWER_ANIM_DURATION)),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Spacer(modifier = Modifier.width(12.dp))
-                Text(
-                    text = item.label,
-                    color = contentColor,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Text(
+            text = item.label,
+            color = contentColor,
+            fontWeight = FontWeight.Medium,
+            fontFamily = NetflixSansFontFamily,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Clip,
+            modifier = Modifier
+                // Natural width, never squeezed by the shrinking drawer.
+                .wrapContentWidth(align = Alignment.Start, unbounded = true)
+                .graphicsLayer {
+                    // Label appears in the second part of the expand and leaves first on collapse.
+                    val p = ((expandProgress.value - 0.3f) / 0.7f).coerceIn(0f, 1f)
+                    alpha = p
+                    translationX = (1f - p) * -8.dp.toPx()
+                    compositingStrategy = CompositingStrategy.ModulateAlpha
+                },
+        )
     }
 }

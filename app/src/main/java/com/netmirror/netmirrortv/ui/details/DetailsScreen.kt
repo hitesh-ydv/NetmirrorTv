@@ -1,8 +1,12 @@
 package com.netmirror.netmirrortv.ui.details
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.AnimationSpec
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.BorderStroke
@@ -45,8 +49,16 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp as lerpColor
+import androidx.compose.ui.util.lerp
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
@@ -67,6 +79,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.netmirror.netmirrortv.ui.theme.NetflixSansFontFamily
 import com.netmirror.netmirrortv.ui.home.CardSpacing
 import com.netmirror.netmirrortv.ui.home.LandscapeAspectRatio
 import com.netmirror.netmirrortv.ui.home.PortraitAspectRatio
@@ -93,6 +106,35 @@ import kotlinx.coroutines.withTimeoutOrNull
 private val AccentGreen = Color(0xFF46D369)
 private val FocusGlow = Color(0x66FFFFFF) // semi‑transparent white glow
 
+// ---- Shared motion / focus tokens (UI only) ----------------------------------------------
+private const val FocusAnimMs = 140
+private val FocusRingColor = Color.White
+private val HeroButtonShape = RoundedCornerShape(14.dp)
+private val EpisodeFocusedColor = Color(0xFF242424)
+private val EmphasizedDecelerate = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+// Page-level scrolls (hero <-> tabs): one consistent, decelerating curve.
+private val PageScrollSpec: AnimationSpec<Float> = tween(380, easing = EmphasizedDecelerate)
+// Focus-driven scrolls: critically damped, ~0.2s, keeps velocity when the D-pad is held.
+private val FocusScrollSpec: AnimationSpec<Float> = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 320f)
+
+/** Draws a focus ring INSIDE the current bounds, faded by [progress] (0f..1f). */
+private fun DrawScope.drawFocusRing(
+    progress: Float,
+    cornerRadius: Dp,
+    width: Dp = 2.dp,
+    color: Color = FocusRingColor,
+) {
+    if (progress <= 0f) return
+    val w = width.toPx()
+    drawRoundRect(
+        color = color.copy(alpha = color.alpha * progress),
+        topLeft = Offset(w / 2f, w / 2f),
+        size = Size(size.width - w, size.height - w),
+        cornerRadius = CornerRadius((cornerRadius.toPx() - w / 2f).coerceAtLeast(0f)),
+        style = Stroke(width = w),
+    )
+}
+
 // Disables Compose's built-in "scroll focused item into view" behavior so that
 // ONLY our manual scrollState.animateScrollTo(...) calls control page scrolling.
 @OptIn(ExperimentalFoundationApi::class)
@@ -103,6 +145,8 @@ private object NoOpBringIntoViewSpec : BringIntoViewSpec {
 // Centers the focused item in its viewport (horizontally in LazyRow or vertically in page scroll)
 @OptIn(ExperimentalFoundationApi::class)
 private object CenterBringIntoViewSpec : BringIntoViewSpec {
+    override val scrollAnimationSpec: AnimationSpec<Float> = FocusScrollSpec
+
     override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
         val itemCenter = offset + size / 2f
         val containerCenter = containerSize / 2f
@@ -330,6 +374,8 @@ private fun DetailsContent(
 
         val episodesBringIntoViewSpec = remember(screenHeightPx, scrollState) {
             object : BringIntoViewSpec {
+                override val scrollAnimationSpec: AnimationSpec<Float> = FocusScrollSpec
+
                 override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
                     val itemCenter = offset + size / 2f
                     val containerCenter = containerSize / 2f
@@ -405,6 +451,19 @@ private fun DetailsContent(
                             )
                     )
 
+                    // Soft fade into the tabs section so the hero never ends on a hard edge.
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .fillMaxHeight(0.25f)
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.9f))
+                                )
+                            )
+                    )
+
 //                    // Vertical Gradient
 //                    Box(
 //                        modifier = Modifier
@@ -435,7 +494,7 @@ private fun DetailsContent(
                             .focusRestorer()
                             .onFocusChanged { state ->
                                 if (state.hasFocus && hasInitializedFocus) {
-                                    coroutineScope.launch { scrollState.animateScrollTo(0) }
+                                    coroutineScope.launch { scrollState.animateScrollTo(0, animationSpec = PageScrollSpec) }
                                 }
                             },
                         horizontalAlignment = Alignment.Start
@@ -443,60 +502,67 @@ private fun DetailsContent(
 
                         // OTT Logo
                         data.ott_logo?.logo?.let { logoUrl ->
-                            AsyncImage(
-                                model = remember(logoUrl, data.img_referer) {
-                                    ImageRequest.Builder(context)
-                                        .data(logoUrl)
-                                        .apply {
-                                            val referer = data.img_referer
-                                            if (!referer.isNullOrBlank()) {
-                                                setHeader("Referer", referer)
+                            StaggeredReveal(delayMillis = 0) {
+                                AsyncImage(
+                                    model = remember(logoUrl, data.img_referer) {
+                                        ImageRequest.Builder(context)
+                                            .data(logoUrl)
+                                            .apply {
+                                                val referer = data.img_referer
+                                                if (!referer.isNullOrBlank()) {
+                                                    setHeader("Referer", referer)
+                                                }
+                                                setHeader("X-Requested-With", Constants.X_REQUESTED_WITH)
                                             }
-                                            setHeader("X-Requested-With", Constants.X_REQUESTED_WITH)
-                                        }
-                                        .crossfade(true)
-                                        .build()
-                                },
-                                contentDescription = data.ott,
-                                modifier = Modifier
-                                    .widthIn(max = 120.dp)
-                                    .heightIn(max = 180.dp)
-                                    .padding(bottom = 19.dp)
-                                ,
-                                contentScale = ContentScale.Fit
-                            )
+                                            .crossfade(true)
+                                            .build()
+                                    },
+                                    contentDescription = data.ott,
+                                    modifier = Modifier
+                                        .widthIn(max = 120.dp)
+                                        .heightIn(max = 180.dp)
+                                        .padding(bottom = 19.dp)
+                                    ,
+                                    contentScale = ContentScale.Fit
+                                )
+                            }
                         }
 
                         // Title
-                        Text(
-                            text = data.title,
-                            color = Color.White,
-                            fontSize = 42.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            style = TextStyle(
-                                shadow = Shadow(
-                                    color = Color.Black.copy(alpha = 0.8f),
-                                    offset = Offset(0f, 4f),
-                                    blurRadius = 16f
+                        StaggeredReveal(delayMillis = 60) {
+                            Text(
+                                text = data.title,
+                                color = Color.White,
+                                fontSize = 42.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = NetflixSansFontFamily,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                style = TextStyle(
+                                    shadow = Shadow(
+                                        color = Color.Black.copy(alpha = 0.8f),
+                                        offset = Offset(0f, 4f),
+                                        blurRadius = 16f
+                                    )
                                 )
                             )
-                        )
+                        }
 
                         Spacer(modifier = Modifier.height(16.dp))
 
                         // Meta
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            data.year?.let { MetaBadge(it) }
-                            data.ua?.let { MetaBadge(it) }
-                            data.hdsd?.let { MetaBadge(it) }
+                        StaggeredReveal(delayMillis = 120) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                data.year?.let { MetaBadge(it) }
+                                data.ua?.let { MetaBadge(it) }
+                                data.hdsd?.let { MetaBadge(it) }
 
-                            data.runtime?.let {
-                                MetaBadge(it)
+                                data.runtime?.let {
+                                    MetaBadge(it)
+                                }
                             }
                         }
 
@@ -504,56 +570,62 @@ private fun DetailsContent(
 
                         // Languages
                         data.lang?.takeIf { it.isNotEmpty() }?.let { langs ->
-                            LanguagesRow(langs.map { it.l }, defaultBringIntoViewSpec)
+                            StaggeredReveal(delayMillis = 180) {
+                                LanguagesRow(langs.map { it.l }, defaultBringIntoViewSpec)
+                            }
                             Spacer(modifier = Modifier.height(18.dp))
                         }
 
                         // Description
                         data.desc?.let {
-                            Text(
-                                text = it,
-                                color = Color.White.copy(alpha = 0.9f),
-                                fontSize = 15.sp,
-                                maxLines = 3,
-                                overflow = TextOverflow.Ellipsis,
-                                lineHeight = 24.sp,
-                                style = TextStyle(
-                                    shadow = Shadow(
-                                        color = Color.Black.copy(alpha = 0.4f),
-                                        offset = Offset(0f, 2f),
-                                        blurRadius = 8f
+                            StaggeredReveal(delayMillis = 240) {
+                                Text(
+                                    text = it,
+                                    color = Color.White.copy(alpha = 0.9f),
+                                    fontSize = 15.sp,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                    lineHeight = 24.sp,
+                                    style = TextStyle(
+                                        shadow = Shadow(
+                                            color = Color.Black.copy(alpha = 0.4f),
+                                            offset = Offset(0f, 2f),
+                                            blurRadius = 8f
+                                        )
                                     )
                                 )
-                            )
+                            }
                         }
 
                         Spacer(modifier = Modifier.height(32.dp))
 
                         // Buttons
-                        Row(
-                            modifier = Modifier
-                                .focusGroup()
-                                .focusRestorer(),
-                            horizontalArrangement = Arrangement.spacedBy(20.dp),
-                            verticalAlignment = Alignment.Top
-                        ) {
-                            PlayButton(
-                                onClick = { onPlayClick(data) },
-                                progressInfo = progressInfo,
-                                resumeTitle = data.resume_title,
-                                isSeries = data.isSeries,
-                                focusRequester = playFocusRequester
-                            )
+                        StaggeredReveal(delayMillis = 300) {
+                            Row(
+                                modifier = Modifier
+                                    .focusGroup()
+                                    .focusRestorer(),
+                                horizontalArrangement = Arrangement.spacedBy(20.dp),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                PlayButton(
+                                    onClick = { onPlayClick(data) },
+                                    progressInfo = progressInfo,
+                                    resumeTitle = data.resume_title,
+                                    isSeries = data.isSeries,
+                                    focusRequester = playFocusRequester
+                                )
 
-                            AddButton(
-                                onClick = {
-                                    val wasInWatchlist = isInWatchlist
-                                    isInWatchlist = !wasInWatchlist
-                                    onAddClick(data, wasInWatchlist)
-                                },
-                                isInWatchlist = isInWatchlist,
-                                focusRequester = addFocusRequester
-                            )
+                                AddButton(
+                                    onClick = {
+                                        val wasInWatchlist = isInWatchlist
+                                        isInWatchlist = !wasInWatchlist
+                                        onAddClick(data, wasInWatchlist)
+                                    },
+                                    isInWatchlist = isInWatchlist,
+                                    focusRequester = addFocusRequester
+                                )
+                            }
                         }
                     }
                 } // end hero Box
@@ -586,7 +658,7 @@ private fun DetailsContent(
                             coroutineScope.launch {
                                 scrollState.animateScrollTo(
                                     screenHeightPx,
-                                    animationSpec = tween(durationMillis = 350)
+                                    animationSpec = PageScrollSpec
                                 )
                             }
                         }
@@ -628,6 +700,35 @@ private fun DetailsContent(
             TvFocusManager.requestFocus(playFocusRequester)
         }
         hasInitializedFocus = true
+    }
+}
+
+/**
+ * Fades + lifts its content in after [delayMillis]. Only read in graphicsLayer (draw phase), so it never
+ * recomposes the content, and it does not touch focus: it is a plain wrapper Box.
+ */
+@Composable
+private fun StaggeredReveal(
+    delayMillis: Int,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    var visible by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { visible = true }
+    val progress = animateFloatAsState(
+        targetValue = if (visible) 1f else 0f,
+        animationSpec = tween(durationMillis = 480, delayMillis = delayMillis, easing = EmphasizedDecelerate),
+        label = "detailsReveal",
+    )
+    Box(
+        modifier = modifier.graphicsLayer {
+            val p = progress.value
+            alpha = p
+            translationY = (1f - p) * 20.dp.toPx()
+            compositingStrategy = CompositingStrategy.ModulateAlpha
+        }
+    ) {
+        content()
     }
 }
 
@@ -686,15 +787,22 @@ private fun LanguageChip(
         if (isFocused) bringIntoViewRequester.bringIntoView()
     }
 
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.15f else 1f,
-        animationSpec = tween(durationMillis = 180),
-        label = "langScale"
-    )
     // Glow effect on focus – we use a semi‑transparent border
-    val borderColor = if (isFocused) Color.White.copy(alpha = 0.8f) else Color.White.copy(alpha = 0.2f)
-    val backgroundColor = if (isFocused) AccentGreen else Color.White.copy(alpha = 0.10f)
-    val textColor = if (isFocused) Color.Black else AccentGreen
+    val borderColor by animateColorAsState(
+        targetValue = if (isFocused) Color.White.copy(alpha = 0.8f) else Color.White.copy(alpha = 0.2f),
+        animationSpec = tween(FocusAnimMs),
+        label = "langBorder"
+    )
+    val backgroundColor by animateColorAsState(
+        targetValue = if (isFocused) AccentGreen else Color.White.copy(alpha = 0.10f),
+        animationSpec = tween(FocusAnimMs),
+        label = "langBackground"
+    )
+    val textColor by animateColorAsState(
+        targetValue = if (isFocused) Color.Black else AccentGreen,
+        animationSpec = tween(FocusAnimMs),
+        label = "langText"
+    )
 
     Box(
         modifier = Modifier
@@ -751,26 +859,23 @@ private fun PlayButton(
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
 
-    val scale by animateFloatAsState(
-        targetValue = if (focused) 1.08f else 1f,
-        animationSpec = tween(180),
-        label = ""
+    // One progress value drives scale + shadow in the draw phase (no recomposition per frame).
+    val focusProgress = animateFloatAsState(
+        targetValue = if (focused) 1f else 0f,
+        animationSpec = tween(FocusAnimMs),
+        label = "playFocus"
     )
 
     val background by animateColorAsState(
-        targetValue = if (focused)
-            Color.White
-        else
-            Color.White.copy(alpha = 0.12f),
-        label = ""
+        targetValue = if (focused) Color.White else Color.White.copy(alpha = 0.16f),
+        animationSpec = tween(FocusAnimMs),
+        label = "playBackground"
     )
 
     val contentColor by animateColorAsState(
-        targetValue = if (focused)
-            Color.Black
-        else
-            Color.White,
-        label = ""
+        targetValue = if (focused) Color.Black else Color.White,
+        animationSpec = tween(FocusAnimMs),
+        label = "playContent"
     )
 
     val isResume = progressInfo != null || !resumeTitle.isNullOrBlank()
@@ -791,9 +896,14 @@ private fun PlayButton(
                 .height(52.dp)
                 .width(buttonWidth)
                 .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                    shadowElevation = if (focused) 24f else 6f
+                    val p = focusProgress.value
+                    val s = lerp(1f, 1.08f, p)
+                    scaleX = s
+                    scaleY = s
+                    // Shadow follows the rounded button shape instead of a rectangle.
+                    shadowElevation = lerp(0f, 24f, p)
+                    shape = HeroButtonShape
+                    clip = false
                 }
                 .focusRequester(focusRequester),
             shape = RoundedCornerShape(14.dp),
@@ -886,26 +996,23 @@ private fun AddButton(
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
 
-    val scale by animateFloatAsState(
-        targetValue = if (focused) 1.08f else 1f,
-        animationSpec = tween(180),
-        label = ""
+    // One progress value drives scale + shadow in the draw phase (no recomposition per frame).
+    val focusProgress = animateFloatAsState(
+        targetValue = if (focused) 1f else 0f,
+        animationSpec = tween(FocusAnimMs),
+        label = "addFocus"
     )
 
     val background by animateColorAsState(
-        targetValue = if (focused)
-            Color.White
-        else
-            Color.White.copy(alpha = 0.12f),
-        label = ""
+        targetValue = if (focused) Color.White else Color.White.copy(alpha = 0.16f),
+        animationSpec = tween(FocusAnimMs),
+        label = "addBackground"
     )
 
     val contentColor by animateColorAsState(
-        targetValue = if (focused)
-            Color.Black
-        else
-            Color.White,
-        label = ""
+        targetValue = if (focused) Color.Black else Color.White,
+        animationSpec = tween(FocusAnimMs),
+        label = "addContent"
     )
 
     OutlinedButton(
@@ -914,9 +1021,14 @@ private fun AddButton(
         modifier = Modifier
             .height(52.dp)
             .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-                shadowElevation = if (focused) 24f else 6f
+                val p = focusProgress.value
+                val s = lerp(1f, 1.08f, p)
+                scaleX = s
+                scaleY = s
+                // Shadow follows the rounded button shape instead of a rectangle.
+                shadowElevation = lerp(0f, 24f, p)
+                shape = HeroButtonShape
+                clip = false
             }
             .focusRequester(focusRequester),
         shape = RoundedCornerShape(14.dp),
@@ -1026,30 +1138,34 @@ private fun DetailsTabsSection(
         val moreAboutTabRequester = tabFocusRequesters.getOrElse(moreAboutTabIndex) { remember { FocusRequester() } }
 
         // ---- Tab Content ----
-        when (selectedTab) {
-            DetailsTab.EPISODES -> EpisodesTabContent(
-                data = data,
-                episodesState = episodesState,
-                tabFocusRequester = tabFocusRequesters.firstOrNull() ?: remember { FocusRequester() },
-                onSeasonSelected = onSeasonSelected,
-                onLoadMore = onLoadMoreEpisodes,
-                defaultBringIntoViewSpec = defaultBringIntoViewSpec,
-                onEpisodeClick = onEpisodeClick,
-                pendingEpisodeRestoreIndex = pendingEpisodeRestoreIndex,
-                onEpisodeRestored = onEpisodeRestored,
-                onRestoreTarget = onRestoreTarget,
-                onEpisodesFocusChanged = onEpisodesFocusChanged
-            )
-            DetailsTab.MORE_LIKE_THIS -> MoreLikeThisTabContent(
-                data = data,
-                defaultBringIntoViewSpec = defaultBringIntoViewSpec,
-                onCardClick = onSuggestionClick
-            )
-            DetailsTab.MORE_ABOUT -> MoreAboutTabContent(
-                data = data,
-                tabFocusRequester = moreAboutTabRequester,
-                onFocusChanged = onMoreAboutFocusChanged
-            )
+        key(selectedTab) {
+            StaggeredReveal(delayMillis = 0) {
+                when (selectedTab) {
+                    DetailsTab.EPISODES -> EpisodesTabContent(
+                        data = data,
+                        episodesState = episodesState,
+                        tabFocusRequester = tabFocusRequesters.firstOrNull() ?: remember { FocusRequester() },
+                        onSeasonSelected = onSeasonSelected,
+                        onLoadMore = onLoadMoreEpisodes,
+                        defaultBringIntoViewSpec = defaultBringIntoViewSpec,
+                        onEpisodeClick = onEpisodeClick,
+                        pendingEpisodeRestoreIndex = pendingEpisodeRestoreIndex,
+                        onEpisodeRestored = onEpisodeRestored,
+                        onRestoreTarget = onRestoreTarget,
+                        onEpisodesFocusChanged = onEpisodesFocusChanged
+                    )
+                    DetailsTab.MORE_LIKE_THIS -> MoreLikeThisTabContent(
+                        data = data,
+                        defaultBringIntoViewSpec = defaultBringIntoViewSpec,
+                        onCardClick = onSuggestionClick
+                    )
+                    DetailsTab.MORE_ABOUT -> MoreAboutTabContent(
+                        data = data,
+                        tabFocusRequester = moreAboutTabRequester,
+                        onFocusChanged = onMoreAboutFocusChanged
+                    )
+                }
+            }
         }
     }
 }
@@ -1065,23 +1181,35 @@ private fun DetailsTabButton(
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
 
-    val backgroundColor = when {
-        isFocused -> Color.White
-        selected -> Color.Black
-        else -> Color.Transparent
-    }
+    val backgroundColor by animateColorAsState(
+        targetValue = when {
+            isFocused -> Color.White
+            selected -> Color.Black
+            else -> Color.Transparent
+        },
+        animationSpec = tween(FocusAnimMs),
+        label = "tabBackground"
+    )
 
-    val textColor = when {
-        isFocused -> Color.Black
-        selected -> Color.White
-        else -> Color.White.copy(alpha = 0.7f)
-    }
+    val textColor by animateColorAsState(
+        targetValue = when {
+            isFocused -> Color.Black
+            selected -> Color.White
+            else -> Color.White.copy(alpha = 0.7f)
+        },
+        animationSpec = tween(FocusAnimMs),
+        label = "tabText"
+    )
 
-    val borderColor = when {
-        isFocused -> Color.White
-        selected -> Color.White
-        else -> Color.White.copy(alpha = 0.25f)
-    }
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            isFocused -> Color.White
+            selected -> Color.White
+            else -> Color.White.copy(alpha = 0.25f)
+        },
+        animationSpec = tween(FocusAnimMs),
+        label = "tabBorder"
+    )
 
     val scale by animateFloatAsState(
         targetValue = if (isFocused) 1.08f else 1f,
@@ -1363,14 +1491,30 @@ private fun LoadMoreRow(
         label = "loadMoreScale"
     )
 
-    val backgroundColor = if (isFocused) Color.White else Color.White.copy(alpha = 0.10f)
-    val textColor = if (isFocused) Color.Black else Color.White.copy(alpha = 0.85f)
-    val borderColor = if (isFocused) Color.White.copy(alpha = 0.8f) else Color.Transparent
+    val backgroundColor by animateColorAsState(
+        targetValue = if (isFocused) Color.White else Color.White.copy(alpha = 0.10f),
+        animationSpec = tween(FocusAnimMs),
+        label = "loadMoreBackground"
+    )
+    val textColor by animateColorAsState(
+        targetValue = if (isFocused) Color.Black else Color.White.copy(alpha = 0.85f),
+        animationSpec = tween(FocusAnimMs),
+        label = "loadMoreText"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (isFocused) Color.White.copy(alpha = 0.8f) else Color.White.copy(alpha = 0f),
+        animationSpec = tween(FocusAnimMs),
+        label = "loadMoreBorder"
+    )
 
     Box(
         modifier = Modifier
             .fillMaxWidth(0.8f)
             .padding(top = 8.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .bringIntoViewRequester(bringIntoViewRequester)
             .focusProperties {
                 up = upFocusRequester
@@ -1464,23 +1608,29 @@ private fun SeasonChip(
         if (isFocused) bringIntoViewRequester.bringIntoView()
     }
 
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.08f else 1f,
-        animationSpec = tween(180),
-        label = "seasonChipScale"
+    val backgroundColor by animateColorAsState(
+        targetValue = when {
+            isFocused -> Color.White
+            selected -> AccentGreen
+            else -> Color.White.copy(alpha = 0.10f)
+        },
+        animationSpec = tween(FocusAnimMs),
+        label = "seasonBackground"
     )
-
-    val backgroundColor = when {
-        isFocused -> Color.White
-        selected -> AccentGreen
-        else -> Color.White.copy(alpha = 0.10f)
-    }
-    val textColor = when {
-        isFocused -> Color.Black
-        selected -> Color.Black
-        else -> Color.White.copy(alpha = 0.85f)
-    }
-    val borderColor = if (isFocused) Color.White.copy(alpha = 0.8f) else Color.White.copy(alpha = 0.2f)
+    val textColor by animateColorAsState(
+        targetValue = when {
+            isFocused -> Color.Black
+            selected -> Color.Black
+            else -> Color.White.copy(alpha = 0.85f)
+        },
+        animationSpec = tween(FocusAnimMs),
+        label = "seasonText"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (isFocused) Color.White.copy(alpha = 0.8f) else Color.White.copy(alpha = 0.2f),
+        animationSpec = tween(FocusAnimMs),
+        label = "seasonBorder"
+    )
 
     Box(
         modifier = Modifier
@@ -1536,17 +1686,12 @@ private fun EpisodeRow(
         if (isFocused) bringIntoViewRequester.bringIntoView()
     }
 
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.02f else 1f,
-        animationSpec = tween(180),
-        label = "episodeScale"
+    // State handle (not `by`): read only in graphicsLayer/drawBehind, so the row never recomposes per frame.
+    val focusProgress = animateFloatAsState(
+        targetValue = if (isFocused) 1f else 0f,
+        animationSpec = tween(FocusAnimMs),
+        label = "episodeFocus"
     )
-
-    // Dark grey card background as shown in image, lighter with white border on focus
-    val backgroundColor =
-        if (isFocused) Color(0xFF242424)
-        else Color.Transparent
-    val borderColor = Color.Transparent
 
     val context = LocalContext.current
     val posterUrl = remember(episode.id, posterTemplate) {
@@ -1586,9 +1731,17 @@ private fun EpisodeRow(
                 indication = null,
                 onClick = onClick
             )
+            .graphicsLayer {
+                val s = lerp(1f, 1.02f, focusProgress.value)
+                scaleX = s
+                scaleY = s
+            }
             .clip(RoundedCornerShape(10.dp))
-            .background(backgroundColor)
-            .border(2.dp, borderColor, RoundedCornerShape(10.dp))
+            .drawBehind {
+                val p = focusProgress.value
+                drawRect(EpisodeFocusedColor.copy(alpha = p))
+                drawFocusRing(p, 10.dp, 2.dp, Color.White.copy(alpha = 0.22f))
+            }
             .padding(horizontal = 20.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1834,16 +1987,18 @@ private fun MoreLikeThisCard(
         }
     }
 
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.05f else 1f,
-        animationSpec = tween(180),
-        label = "cardScale"
+    val focusProgress = animateFloatAsState(
+        targetValue = if (isFocused) 1f else 0f,
+        animationSpec = tween(FocusAnimMs),
+        label = "cardFocus"
     )
 
     val cardShape = RoundedCornerShape(8.dp)
 
     Box(
         modifier = Modifier
+            // Focused card is drawn above its neighbours so the scaled edge + ring are never covered.
+            .zIndex(if (isFocused) 1f else 0f)
             .bringIntoViewRequester(bringIntoViewRequester)
             .focusRequester(focusRequester)
             .clickable(
@@ -1854,16 +2009,19 @@ private fun MoreLikeThisCard(
             .width(cardWidth)
             .aspectRatio(aspectRatio)
             .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
+                val s = lerp(1f, 1.06f, focusProgress.value)
+                scaleX = s
+                scaleY = s
             }
             .clip(cardShape)
-            .background(if (isFocused) Color(0xFF262626) else Color(0xFF1A1A1A))
-            .border(
-                width = 3.dp,
-                color = if (isFocused) Color(0xFFE50914) else Color.Transparent,
-                shape = cardShape
-            )
+            .drawBehind {
+                drawRect(lerpColor(Color(0xFF1A1A1A), Color(0xFF262626), focusProgress.value))
+            }
+            // Ring is drawn AFTER the poster (drawContent first); the old border sat under the image and never showed.
+            .drawWithContent {
+                drawContent()
+                drawFocusRing(focusProgress.value, 8.dp, 2.dp)
+            }
     ) {
         AsyncImage(
             model = remember(posterUrl, widthPx, heightPx, imgReferer) {
@@ -1951,6 +2109,12 @@ private fun DetailItemBlock(
         if (isFocused) bringIntoViewRequester.bringIntoView()
     }
 
+    val focusProgress = animateFloatAsState(
+        targetValue = if (isFocused) 1f else 0f,
+        animationSpec = tween(FocusAnimMs),
+        label = "detailFocus"
+    )
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1970,12 +2134,11 @@ private fun DetailItemBlock(
                 onClick = {}
             )
             .clip(RoundedCornerShape(10.dp))
-            .background(if (isFocused) Color.White.copy(alpha = 0.08f) else Color.Transparent)
-            .border(
-                width = 2.dp,
-                color = if (isFocused) Color.White.copy(alpha = 0.5f) else Color.Transparent,
-                shape = RoundedCornerShape(10.dp)
-            )
+            .drawBehind {
+                val p = focusProgress.value
+                drawRect(Color.White.copy(alpha = 0.08f * p))
+                drawFocusRing(p, 10.dp, 2.dp, Color.White.copy(alpha = 0.5f))
+            }
             .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
         Text(

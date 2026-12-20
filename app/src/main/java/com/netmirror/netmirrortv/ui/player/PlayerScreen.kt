@@ -74,6 +74,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.animation.core.animateFloatAsState
@@ -155,6 +156,8 @@ import android.graphics.RenderEffect
 import android.graphics.Shader
 import androidx.compose.ui.zIndex
 import java.util.Locale
+import androidx.compose.animation.*
+import androidx.compose.animation.core.*
 
 
 @OptIn(UnstableApi::class)
@@ -621,6 +624,8 @@ private fun PlayerContent(
     var seekHoldStartTime by remember { mutableLongStateOf(0L) }
     var lastSeekDirection by remember { mutableStateOf(0) } // -1 for Left, 1 for Right
     var seekEventTrigger by remember { mutableLongStateOf(0L) }
+    // Changes only when a fresh seek session starts (not on every repeated key press).
+    var seekAnimationSessionId by remember { mutableIntStateOf(0) }
     var lastSeekWasPreloaded by remember { mutableStateOf(false) }
 
     // Genuinely waiting for media spinner state:
@@ -1104,6 +1109,9 @@ private fun PlayerContent(
 
                                 // Chain position from previous tap if overlay is still active in same direction:
                                 val isChainingPosition = (isFastSeeking || showSeekOverlay) && lastSeekDirection == -1
+                                if (!isChainingPosition) {
+                                    seekAnimationSessionId++
+                                }
                                 val startPos = if (isChainingPosition) fastSeekTargetPos else exoPlayer.currentPosition
 
                                 // Only continue hold acceleration timer if physically holding (isFastSeeking == true)
@@ -1141,6 +1149,9 @@ private fun PlayerContent(
 
                                 // Chain position from previous tap if overlay is still active in same direction:
                                 val isChainingPosition = (isFastSeeking || showSeekOverlay) && lastSeekDirection == 1
+                                if (!isChainingPosition) {
+                                    seekAnimationSessionId++
+                                }
                                 val startPos = if (isChainingPosition) fastSeekTargetPos else exoPlayer.currentPosition
 
                                 // Only continue hold acceleration timer if physically holding (isFastSeeking == true)
@@ -1400,111 +1411,26 @@ private fun PlayerContent(
             )
         }
 
-        // Left Side: Rewind Pop-up Seek Card (Flush to left screen edge)
-        AnimatedVisibility(
-            visible = showSeekOverlay && (lastSeekDirection == -1 || fastSeekAccumulator < 0),
-            enter = fadeIn(tween(150)) + slideInHorizontally(initialOffsetX = { -it }, animationSpec = tween(150)) + scaleIn(initialScale = 0.9f),
-            exit = fadeOut(tween(150)) + slideOutHorizontally(targetOffsetX = { -it }, animationSpec = tween(150)) + scaleOut(targetScale = 0.9f),
-            modifier = Modifier.align(Alignment.CenterStart)
-        ) {
-            val leftCardShape = RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp, topStart = 0.dp, bottomStart = 0.dp)
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .width(105.dp)
-                    .shadow(elevation = 10.dp, shape = leftCardShape)
-                    .clip(leftCardShape)
-                    .background(Color(0xFF141414).copy(alpha = 0.92f))
-                    .border(1.dp, Color.White.copy(alpha = 0.25f), leftCardShape)
-                    .padding(horizontal = 8.dp, vertical = 12.dp)
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.FastRewind,
-                        contentDescription = "Rewind",
-                        tint = Color(0xFFE50914),
-                        modifier = Modifier.size(26.dp)
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = formatSeekDelta(fastSeekAccumulator),
-                        color = Color(0xFFE50914),
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-//                    Spacer(Modifier.height(2.dp))
-//                    Text(
-//                        text = formatTime(fastSeekTargetPos),
-//                        color = Color.White,
-//                        fontSize = 12.sp,
-//                        fontWeight = FontWeight.SemiBold,
-//                        textAlign = TextAlign.Center,
-//                        maxLines = 1,
-//                        modifier = Modifier.fillMaxWidth()
-//                    )
-                }
-            }
-        }
+        // Stable Netflix-style seek feedback: mirrored cards, fixed dimensions,
+        // and text-only pop animation once per seek session.
+        val isBackwardVisible = showSeekOverlay && lastSeekDirection == -1
+        val isForwardVisible = showSeekOverlay && lastSeekDirection == 1
 
-        // Right Side: Forward Pop-up Seek Card (Flush to right screen edge)
-        AnimatedVisibility(
-            visible = showSeekOverlay && (lastSeekDirection == 1 || fastSeekAccumulator > 0),
-            enter = fadeIn(tween(150)) + slideInHorizontally(initialOffsetX = { it }, animationSpec = tween(150)) + scaleIn(initialScale = 0.9f),
-            exit = fadeOut(tween(150)) + slideOutHorizontally(targetOffsetX = { it }, animationSpec = tween(150)) + scaleOut(targetScale = 0.9f),
+        SeekFeedbackCard(
+            visible = isBackwardVisible,
+            seekDelta = fastSeekAccumulator,
+            sessionId = seekAnimationSessionId,
+            isForward = false,
+            modifier = Modifier.align(Alignment.CenterStart)
+        )
+
+        SeekFeedbackCard(
+            visible = isForwardVisible,
+            seekDelta = fastSeekAccumulator,
+            sessionId = seekAnimationSessionId,
+            isForward = true,
             modifier = Modifier.align(Alignment.CenterEnd)
-        ) {
-            val rightCardShape = RoundedCornerShape(topStart = 16.dp, bottomStart = 16.dp, topEnd = 0.dp, bottomEnd = 0.dp)
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .width(105.dp)
-                    .shadow(elevation = 10.dp, shape = rightCardShape)
-                    .clip(rightCardShape)
-                    .background(Color(0xFF141414).copy(alpha = 0.92f))
-                    .border(1.dp, Color.White.copy(alpha = 0.25f), rightCardShape)
-                    .padding(horizontal = 8.dp, vertical = 12.dp)
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.FastForward,
-                        contentDescription = "Fast Forward",
-                        tint = Color(0xFFE50914),
-                        modifier = Modifier.size(26.dp)
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = formatSeekDelta(fastSeekAccumulator),
-                        color = Color(0xFFE50914),
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-//                    Spacer(Modifier.height(2.dp))
-//                    Text(
-//                        text = formatTime(fastSeekTargetPos),
-//                        color = Color.White,
-//                        fontSize = 12.sp,
-//                        fontWeight = FontWeight.SemiBold,
-//                        textAlign = TextAlign.Center,
-//                        maxLines = 1,
-//                        modifier = Modifier.fillMaxWidth()
-//                    )
-                }
-            }
-        }
+        )
 
         // Progress Line Bar with Gradient Scrim (when Bottom Menu is NOT open)
         AnimatedVisibility(
@@ -2160,7 +2086,7 @@ private fun MenuTabPill(
             imageVector = icon,
             contentDescription = null,
             tint = textColor,
-            modifier = Modifier.size(18.dp)
+            modifier = Modifier.size(16.dp)
         )
         Spacer(Modifier.width(8.dp))
         Text(
@@ -2761,6 +2687,130 @@ private fun calculateSeekStep(holdDurationMs: Long, totalDurationMs: Long): Long
     }
 }
 
+@Composable
+private fun SeekFeedbackCard(
+    visible: Boolean,
+    seekDelta: Long,
+    sessionId: Int,
+    isForward: Boolean,
+    modifier: Modifier = Modifier
+) {
+    // Only the duration text scales. Card and icon never scale, so dimensions stay stable.
+    val textScale = remember { Animatable(1f) }
+
+    LaunchedEffect(sessionId) {
+        if (sessionId > 0) {
+            textScale.snapTo(0.86f)
+            textScale.animateTo(
+                targetValue = 1.10f,
+                animationSpec = spring(
+                    dampingRatio = 0.62f,
+                    stiffness = 600f
+                )
+            )
+            textScale.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 110)
+            )
+        }
+    }
+
+    val cardShape = if (isForward) {
+        RoundedCornerShape(
+            topStart = 12.dp,
+            bottomStart = 12.dp,
+            topEnd = 0.dp,
+            bottomEnd = 0.dp
+        )
+    } else {
+        RoundedCornerShape(
+            topStart = 0.dp,
+            bottomStart = 0.dp,
+            topEnd = 12.dp,
+            bottomEnd = 12.dp
+        )
+    }
+
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(160)) + slideInHorizontally(
+            initialOffsetX = { if (isForward) it / 3 else -it / 3 },
+            animationSpec = tween(200)
+        ),
+        exit = fadeOut(tween(150)) + slideOutHorizontally(
+            targetOffsetX = { if (isForward) it / 3 else -it / 3 },
+            animationSpec = tween(180)
+        ),
+        modifier = modifier
+    ) {
+        Box(
+            modifier = Modifier
+                .width(88.dp)
+                .height(64.dp)
+                .shadow(
+                    elevation = 14.dp,
+                    shape = cardShape,
+                    ambientColor = Color.Black.copy(alpha = 0.45f),
+                    spotColor = Color.Black.copy(alpha = 0.65f)
+                )
+                .clip(cardShape)
+                .background(Color(0xF20A0A0A))
+                .border(
+                    width = 1.dp,
+                    color = Color.White.copy(alpha = 0.12f),
+                    shape = cardShape
+                )
+                .padding(horizontal = 4.dp, vertical = 4.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Icon(
+                    imageVector = if (isForward) Icons.Default.FastForward else Icons.Default.FastRewind,
+                    contentDescription = if (isForward) "Fast Forward" else "Rewind",
+                    tint = Color(0xFFE50914),
+                    modifier = Modifier.size(16.dp)
+                )
+
+                // Fixed text slot prevents card/content movement when digits change.
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(18.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = formatSeekDelta(seekDelta),
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.3).sp,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer {
+                                scaleX = textScale.value
+                                scaleY = textScale.value
+                            }
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .width(24.dp)
+                        .height(2.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFFE50914))
+                )
+            }
+        }
+    }
+}
+
 private fun formatSeekDelta(millis: Long): String {
     val sign = if (millis >= 0) "+" else "-"
     val absSeconds = kotlin.math.abs(millis) / 1000
@@ -2768,10 +2818,8 @@ private fun formatSeekDelta(millis: Long): String {
     val minutes = (absSeconds % 3600) / 60
     val seconds = absSeconds % 60
     return when {
-        hours > 0 && minutes > 0 -> "$sign${hours}h ${minutes}m"
-        hours > 0 -> "$sign${hours}h"
-        minutes > 0 && seconds > 0 -> "$sign${minutes}m ${seconds}s"
-        minutes > 0 -> "$sign${minutes}m"
+        hours > 0 -> "$sign${hours}h ${minutes}m ${seconds}s"
+        minutes > 0 -> "$sign${minutes}m ${seconds}s"
         else -> "$sign${seconds}s"
     }
 }
