@@ -26,8 +26,6 @@ interface ApiService {
         @Url url: String
     ): Response<TokenResponse>
 
-    // Mirrors the RN screen's axios.get(`${apiUrl}/newtv/otp.php`, { headers: { Otp: ... } }) —
-    // same cache-busting headers and User-Agent, `Otp` is the only per-call value.
     @Headers(
         "Cache-Control: no-cache, no-store, must-revalidate",
         "Pragma: no-cache",

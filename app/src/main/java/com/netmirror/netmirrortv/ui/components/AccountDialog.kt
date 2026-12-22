@@ -47,8 +47,10 @@ import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -62,7 +64,6 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -80,6 +81,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.compose.AsyncImagePainter
+import com.netmirror.netmirrortv.ui.theme.NetflixSansFontFamily
 import com.netmirror.netmirrortv.util.TokenStore
 import com.netmirror.netmirrortv.utils.AppSession
 import com.netmirror.netmirrortv.utils.PlayerPreferences
@@ -195,21 +197,9 @@ fun AccountDialog(
                         true
                     } else false
                 }
-                .clip(RoundedCornerShape(22.dp))
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            Color(0xFF1E1E23),
-                            Color(0xFF121215)
-                        )
-                    )
-                )
-                .border(
-                    width = 1.dp,
-                    color = Color.White.copy(alpha = 0.12f),
-                    shape = RoundedCornerShape(22.dp)
-                )
-                .shadow(elevation = 32.dp, shape = RoundedCornerShape(22.dp))
+                .shadow(elevation = 12.dp, shape = RoundedCornerShape(14.dp))
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color(0xFF232323))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -218,78 +208,82 @@ fun AccountDialog(
                 )
                 .padding(horizontal = 24.dp, vertical = 22.dp)
         ) {
-            AnimatedContent(
-                targetState = currentScreen,
-                transitionSpec = {
-                    if (targetState == AccountDialogScreen.WARNING || targetState == AccountDialogScreen.SETTINGS || targetState == AccountDialogScreen.HELP) {
-                        (slideInHorizontally { it / 4 } + fadeIn(tween(160)))
-                            .togetherWith(slideOutHorizontally { -it / 4 } + fadeOut(tween(130)))
-                    } else {
-                        (slideInHorizontally { -it / 4 } + fadeIn(tween(160)))
-                            .togetherWith(slideOutHorizontally { it / 4 } + fadeOut(tween(130)))
-                    }
-                },
-                label = "AccountDialogNavigation"
-            ) { screen ->
-                when (screen) {
-                    AccountDialogScreen.PROFILES -> {
-                        ProfilesView(
-                            accLogoUrl = accLogoUrl,
-                            hasUserToken = hasUserToken,
-                            defaultFocusRequester = defaultActionFocusRequester,
-                            onOpenSettings = {
-                                previousScreen = AccountDialogScreen.PROFILES
-                                currentScreen = AccountDialogScreen.SETTINGS
-                            },
-                            onOpenHelp = {
-                                previousScreen = AccountDialogScreen.PROFILES
-                                currentScreen = AccountDialogScreen.HELP
-                            },
-                            onOpenWarning = {
-                                previousScreen = AccountDialogScreen.PROFILES
-                                currentScreen = AccountDialogScreen.WARNING
-                            },
-                            onBackPress = handleBackPress,
-                            onDismiss = handleDismissWithFocus
-                        )
-                    }
+            CompositionLocalProvider(
+                LocalTextStyle provides LocalTextStyle.current.copy(fontFamily = NetflixSansFontFamily)
+            ) {
+                AnimatedContent(
+                    targetState = currentScreen,
+                    transitionSpec = {
+                        if (targetState == AccountDialogScreen.WARNING || targetState == AccountDialogScreen.SETTINGS || targetState == AccountDialogScreen.HELP) {
+                            (slideInHorizontally { it / 4 } + fadeIn(tween(160)))
+                                .togetherWith(slideOutHorizontally { -it / 4 } + fadeOut(tween(130)))
+                        } else {
+                            (slideInHorizontally { -it / 4 } + fadeIn(tween(160)))
+                                .togetherWith(slideOutHorizontally { it / 4 } + fadeOut(tween(130)))
+                        }
+                    },
+                    label = "AccountDialogNavigation"
+                ) { screen ->
+                    when (screen) {
+                        AccountDialogScreen.PROFILES -> {
+                            ProfilesView(
+                                accLogoUrl = accLogoUrl,
+                                hasUserToken = hasUserToken,
+                                defaultFocusRequester = defaultActionFocusRequester,
+                                onOpenSettings = {
+                                    previousScreen = AccountDialogScreen.PROFILES
+                                    currentScreen = AccountDialogScreen.SETTINGS
+                                },
+                                onOpenHelp = {
+                                    previousScreen = AccountDialogScreen.PROFILES
+                                    currentScreen = AccountDialogScreen.HELP
+                                },
+                                onOpenWarning = {
+                                    previousScreen = AccountDialogScreen.PROFILES
+                                    currentScreen = AccountDialogScreen.WARNING
+                                },
+                                onBackPress = handleBackPress,
+                                onDismiss = handleDismissWithFocus
+                            )
+                        }
 
-                    AccountDialogScreen.SETTINGS -> {
-                        AppSettingsView(
-                            firstFocusRequester = settingsFirstFocusRequester,
-                            onBack = {
-                                currentScreen = AccountDialogScreen.PROFILES
-                            },
-                            onOpenWarning = {
-                                previousScreen = AccountDialogScreen.SETTINGS
-                                currentScreen = AccountDialogScreen.WARNING
-                            },
-                            onBackPress = handleBackPress,
-                            onDismiss = handleDismissWithFocus
-                        )
-                    }
+                        AccountDialogScreen.SETTINGS -> {
+                            AppSettingsView(
+                                firstFocusRequester = settingsFirstFocusRequester,
+                                onBack = {
+                                    currentScreen = AccountDialogScreen.PROFILES
+                                },
+                                onOpenWarning = {
+                                    previousScreen = AccountDialogScreen.SETTINGS
+                                    currentScreen = AccountDialogScreen.WARNING
+                                },
+                                onBackPress = handleBackPress,
+                                onDismiss = handleDismissWithFocus
+                            )
+                        }
 
-                    AccountDialogScreen.HELP -> {
-                        HelpView(
-                            backFocusRequester = helpBackFocusRequester,
-                            onBack = {
-                                currentScreen = AccountDialogScreen.PROFILES
-                            },
-                            onBackPress = handleBackPress
-                        )
-                    }
+                        AccountDialogScreen.HELP -> {
+                            HelpView(
+                                backFocusRequester = helpBackFocusRequester,
+                                onBack = {
+                                    currentScreen = AccountDialogScreen.PROFILES
+                                },
+                                onBackPress = handleBackPress
+                            )
+                        }
 
-                    AccountDialogScreen.WARNING -> {
-                        WarningConfirmationView(
-                            confirmFocusRequester = warningConfirmFocusRequester,
-                            onCancel = {
-                                currentScreen = previousScreen
-                            },
-                            onConfirmClear = {
-                                clearAllAppDataAndExit(context)
-                            },
-                            onBackPress = handleBackPress
-                        )
+                        AccountDialogScreen.WARNING -> {
+                            WarningConfirmationView(
+                                confirmFocusRequester = warningConfirmFocusRequester,
+                                onCancel = {
+                                    currentScreen = previousScreen
+                                },
+                                onConfirmClear = {
+                                    clearAllAppDataAndExit(context)
+                                },
+                                onBackPress = handleBackPress
+                            )
+                        }
                     }
                 }
             }
@@ -373,87 +367,59 @@ private fun ProfilesView(
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        // 2. Hero Profile Card Container
-        Box(
+        // 2. Profile
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
-                .background(Color(0xFF222228))
-                .border(1.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(18.dp))
-                .padding(vertical = 18.dp, horizontal = 16.dp),
-            contentAlignment = Alignment.Center
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally
+            Box(
+                modifier = Modifier
+                    .size(52.dp)
+                    .clip(RoundedCornerShape(6.dp)),
+                contentAlignment = Alignment.Center
             ) {
-                // Profile Avatar
-                Box(
-                    modifier = Modifier
-                        .size(76.dp)
-                        .clip(RoundedCornerShape(5.dp)),
-//                        .background(Color(0xFF2A2A30)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (!accLogoUrl.isNullOrBlank()) {
-                        AsyncImage(
-                            model = accLogoUrl,
-                            contentDescription = "Profile Avatar",
-                            modifier = Modifier.fillMaxSize(),
-                            contentScale = ContentScale.Crop
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Default.Person,
-                            contentDescription = null,
-                            tint = Color.White.copy(alpha = 0.85f),
-                            modifier = Modifier.size(44.dp)
-                        )
-                    }
+                if (!accLogoUrl.isNullOrBlank()) {
+                    AsyncImage(
+                        model = accLogoUrl,
+                        contentDescription = "Profile Avatar",
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.Person,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.85f),
+                        modifier = Modifier.size(34.dp)
+                    )
                 }
+            }
 
-                Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.width(14.dp))
 
-                // Profile Username
+            Column {
                 Text(
                     text = if (hasUserToken) "Active User" else "Guest Account",
-                    fontSize = 19.sp,
+                    fontSize = 17.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                    textAlign = TextAlign.Center
+                    color = Color.White
                 )
-
-                Spacer(modifier = Modifier.height(6.dp))
-
-                // Status Pill
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(
-                            if (hasUserToken) Color(0xFF4CAF50).copy(alpha = 0.16f)
-                            else Color.White.copy(alpha = 0.08f)
-                        )
-                        .border(
-                            width = 1.dp,
-                            color = if (hasUserToken) Color(0xFF4CAF50).copy(alpha = 0.4f) else Color.White.copy(alpha = 0.18f),
-                            shape = RoundedCornerShape(50)
-                        )
-                        .padding(horizontal = 12.dp, vertical = 3.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(if (hasUserToken) Color(0xFF4CAF50) else Color(0xFFFFA000))
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = if (hasUserToken) "Active Session" else "Guest Mode",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (hasUserToken) Color(0xFF81C784) else Color.White.copy(alpha = 0.8f)
-                        )
-                    }
+                Spacer(modifier = Modifier.height(2.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(if (hasUserToken) Color(0xFF46D369) else Color(0xFFFFA000))
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (hasUserToken) "Active Session" else "Guest Mode",
+                        fontSize = 12.sp,
+                        color = Color.White.copy(alpha = 0.65f)
+                    )
                 }
             }
         }
@@ -521,7 +487,7 @@ private fun ProfilesView(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "Video Preload Buffer Time",
+                    text = "Video Buffer Time",
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = Color.White.copy(alpha = 0.9f)
@@ -576,7 +542,7 @@ private fun ProfilesView(
             Spacer(modifier = Modifier.height(10.dp))
 
             Text(
-                text = "Higher buffer (5–10 min) preloads more video to prevent buffering, but increases RAM usage and may cause app crashes on low-memory devices.",
+                text = "High buffer time uses more memory and may cause the app to crash.",
                 fontSize = 11.sp,
                 color = Color.White.copy(alpha = 0.48f),
                 lineHeight = 15.sp
@@ -587,7 +553,7 @@ private fun ProfilesView(
 
         // 4. App Version Footer
         Text(
-            text = "Android TV - Ver: ${AppSession.currentAppVersion()}",
+            text = "Android TV | Version 2.0",
             fontSize = 11.sp,
             color = Color.White.copy(alpha = 0.45f),
             textAlign = TextAlign.Center
@@ -662,7 +628,7 @@ private fun AppSettingsView(
                     color = Color.White
                 )
             }
-            
+
         }
 
         Spacer(modifier = Modifier.height(16.dp))
@@ -676,9 +642,8 @@ private fun AppSettingsView(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFF222228))
-                    .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFF2F2F2F))
                     .padding(horizontal = 16.dp, vertical = 12.dp)
             ) {
                 Row(
@@ -1085,7 +1050,7 @@ private fun StructuredMenuItemRow(
         targetValue = when {
             isFocused -> Color.White
             isDanger -> Color(0xFFE50914).copy(alpha = 0.12f)
-            else -> Color(0xFF222228)
+            else -> Color(0xFF2F2F2F)
         },
         animationSpec = tween(110),
         label = "menuItemBg"
@@ -1094,8 +1059,7 @@ private fun StructuredMenuItemRow(
     val borderColor by animateColorAsState(
         targetValue = when {
             isFocused -> Color.White
-            isDanger -> Color(0xFFE50914).copy(alpha = 0.35f)
-            else -> Color.White.copy(alpha = 0.08f)
+            else -> Color.Transparent
         },
         animationSpec = tween(110),
         label = "menuItemBorder"
@@ -1111,7 +1075,7 @@ private fun StructuredMenuItemRow(
         label = "menuItemText"
     )
 
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(10.dp)
 
     Row(
         modifier = Modifier
@@ -1305,8 +1269,7 @@ private fun AccountDialogButton(
     val borderColor by animateColorAsState(
         targetValue = when {
             isFocused -> Color.White
-            isDanger -> Color(0xFFE50914)
-            else -> Color.White.copy(alpha = 0.2f)
+            else -> Color.Transparent
         },
         animationSpec = tween(110),
         label = "btnBorder"
@@ -1405,7 +1368,7 @@ private fun BufferTimeButton(
         targetValue = when {
             isFocused -> Color.White
             isSelected -> Color(0xFF46D369).copy(alpha = 0.22f)
-            else -> Color(0xFF222228)
+            else -> Color(0xFF2F2F2F)
         },
         animationSpec = tween(110),
         label = "bufferBtnBg"
@@ -1415,7 +1378,7 @@ private fun BufferTimeButton(
         targetValue = when {
             isFocused -> Color.White
             isSelected -> Color(0xFF46D369)
-            else -> Color.White.copy(alpha = 0.1f)
+            else -> Color.Transparent
         },
         animationSpec = tween(110),
         label = "bufferBtnBorder"

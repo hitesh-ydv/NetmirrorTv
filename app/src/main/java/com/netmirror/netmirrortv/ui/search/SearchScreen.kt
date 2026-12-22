@@ -5,8 +5,11 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
@@ -66,6 +69,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import com.netmirror.netmirrortv.ui.main.LocalMainScreenActive
@@ -75,6 +79,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -190,14 +195,24 @@ fun SearchScreen(
         label = "rowTitleAlpha"
     )
 
+    // True when ANY element of this screen (field, clear button, card) really holds focus.
+    var screenHasFocus by remember { mutableStateOf(false) }
+    val screenHasFocusState by rememberUpdatedState(screenHasFocus)
+    val mainActive = LocalMainScreenActive.current
+    val isMainActiveState by rememberUpdatedState(mainActive)
+
     var restoreTick by remember { mutableIntStateOf(0) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME, LocalLifecycleOwner.current) {
+        if (!isMainActiveState) return@LifecycleEventEffect
+        TvFocusManager.activeScreen = TvFocusManager.ScreenTab.SEARCH
+        TvFocusManager.searchFieldRequester = searchFieldFocusRequester
+        TvFocusManager.currentScreenContentRequester =
+            TvFocusManager.searchLastCardRequester ?: searchFieldFocusRequester
         restoreTick++
     }
 
     // MainScreen is kept alive under Details/Player. When it becomes active again, wait for the
-    // Details exit transition to finish, then re-run the focus restore below.
-    val mainActive = LocalMainScreenActive.current
+    // Details exit transition to finish, then re-run the focus restore if focus isn't already here.
     var wasMainActive by remember { mutableStateOf(mainActive) }
     LaunchedEffect(mainActive) {
         if (!mainActive) {
@@ -206,12 +221,14 @@ fun SearchScreen(
             wasMainActive = true
             delay(300L)
             TvFocusManager.activeScreen = TvFocusManager.ScreenTab.SEARCH
-            restoreTick++
+            TvFocusManager.searchFieldRequester = searchFieldFocusRequester
+            TvFocusManager.currentScreenContentRequester =
+                TvFocusManager.searchLastCardRequester ?: searchFieldFocusRequester
+            if (!screenHasFocusState) {
+                restoreTick++
+            }
         }
     }
-
-    // True when ANY element of this screen (field, clear button, card) really holds focus.
-    var screenHasFocus by remember { mutableStateOf(false) }
 
     DisposableEffect(searchFieldFocusRequester) {
         TvFocusManager.activeScreen = TvFocusManager.ScreenTab.SEARCH
@@ -224,22 +241,30 @@ fun SearchScreen(
             if (TvFocusManager.currentScreenContentRequester === searchFieldFocusRequester) {
                 TvFocusManager.currentScreenContentRequester = null
             }
+            // Do not leave the shared content requester pointing at this
+            // screen's disposed field/card for the next screen's chain.
+            if (TvFocusManager.lastFocusedContentRequester === searchFieldFocusRequester ||
+                TvFocusManager.lastFocusedContentRequester === TvFocusManager.searchLastCardRequester
+            ) {
+                TvFocusManager.lastFocusedContentRequester = null
+            }
             TvFocusManager.searchLastCardRequester = null
         }
     }
 
     // Coordinated focus placement: restore last clicked search card when returning from DetailsScreen,
     // otherwise focus the SearchField unless user has opened the drawer or a dialog.
-    LaunchedEffect(results, restoreTick) {
+    LaunchedEffect(results, restoreTick, mainActive) {
         // requestFocus() can report success and still lose focus (e.g. Details is still
         // leaving), so only treat it as done once this screen really has focus.
         suspend fun focusAndVerify(req: FocusRequester?): Boolean {
-            if (!TvFocusManager.requestFocus(req)) return false
+            if (!isMainActiveState || !TvFocusManager.requestFocus(req)) return false
             withFrameNanos { }
             delay(60L)
-            return screenHasFocus
+            return isMainActiveState && screenHasFocus
         }
-        if (TvFocusManager.activeScreen != TvFocusManager.ScreenTab.SEARCH ||
+        if (!mainActive ||
+            TvFocusManager.activeScreen != TvFocusManager.ScreenTab.SEARCH ||
             TvFocusManager.isDrawerFocused ||
             TvFocusManager.isUpdateDialogOpen
         ) {
@@ -259,7 +284,7 @@ fun SearchScreen(
                         rowState.scrollToItem(targetIndex)
                     }
                     repeat(12) { attempt ->
-                        if (TvFocusManager.isDrawerFocused || TvFocusManager.isUpdateDialogOpen) {
+                        if (!isMainActiveState || TvFocusManager.isDrawerFocused || TvFocusManager.isUpdateDialogOpen) {
                             return@LaunchedEffect
                         }
                         if (focusAndVerify(targetReq)) return@LaunchedEffect
@@ -272,7 +297,7 @@ fun SearchScreen(
         if (!isSearchFieldFocused) {
             withFrameNanos { }
             repeat(12) { attempt ->
-                if (TvFocusManager.isDrawerFocused || TvFocusManager.isUpdateDialogOpen || isSearchFieldFocused) {
+                if (!isMainActiveState || TvFocusManager.isDrawerFocused || TvFocusManager.isUpdateDialogOpen || isSearchFieldFocused) {
                     return@LaunchedEffect
                 }
                 if (focusAndVerify(searchFieldFocusRequester)) return@LaunchedEffect
@@ -512,10 +537,10 @@ fun SearchScreen(
             AppToast(
                 title = "Network Error",
                 message = "Search Page Loading Fail, Retry after some times.",
-                durationMs = 60000L,
+                durationMs = 30000L,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 40.dp)
+                    .padding(bottom = 16.dp)
             )
         }
     }
@@ -553,6 +578,46 @@ private fun SearchField(
     var clearFocused by remember { mutableStateOf(false) }
     val active = fieldFocused || clearFocused
     val keyboard = LocalSoftwareKeyboardController.current
+
+    // ---- Keyboard show/hide, Android TV + Fire TV ----
+    // Android TV's IME consumes Back itself and hides, and reports IME
+    // insets. Fire TV's keyboard often passes Back through to the app
+    // instead and may not report insets, so visibility is tracked two ways:
+    // real insets when the device reports them, otherwise assumed from
+    // field focus plus our own hide calls.
+    val density = LocalDensity.current
+    // WindowInsets.ime is a @Composable getter: capture the instance here,
+    // then read its (snapshot-backed) values inside derivedStateOf.
+    val imeInsets = WindowInsets.ime
+    val imeVisible by remember {
+        derivedStateOf { imeInsets.getBottom(density) > 0 }
+    }
+    var imeInsetsSeen by remember { mutableStateOf(false) }
+    LaunchedEffect(imeVisible) {
+        if (imeVisible) imeInsetsSeen = true
+    }
+    var keyboardAssumedShown by remember { mutableStateOf(false) }
+    val keyboardOpen = if (imeInsetsSeen) imeVisible else keyboardAssumedShown
+
+    fun hideKeyboard() {
+        keyboard?.hide()
+        keyboardAssumedShown = false
+    }
+
+    // Back while the keyboard is open hides it. On Android TV the IME
+    // usually consumes Back before this ever runs; on Fire TV this is what
+    // makes Back close the keyboard. Disabled while closed, so Back then
+    // navigates back normally.
+    BackHandler(enabled = keyboardOpen) { hideKeyboard() }
+
+    // Moving focus out of the search bar (Down to results, Left to drawer)
+    // or leaving the screen must not leave the keyboard floating.
+    LaunchedEffect(active) {
+        if (!active) hideKeyboard()
+    }
+    DisposableEffect(Unit) {
+        onDispose { keyboard?.hide() }
+    }
 
     val focusFraction = animateFloatAsState(
         targetValue = if (active) 1f else 0f,
@@ -669,7 +734,7 @@ private fun SearchField(
                     cursorBrush = SolidColor(SearchAccentColor),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = {
-                        keyboard?.hide()
+                        hideKeyboard()
                         onSearch()
                     }),
                     modifier = Modifier
@@ -677,6 +742,7 @@ private fun SearchField(
                         .focusRequester(focusRequester)
                         .onFocusChanged { focusState ->
                             fieldFocused = focusState.isFocused
+                            if (focusState.isFocused) keyboardAssumedShown = true
                             onFocusChanged(focusState.isFocused || clearFocused)
                             if (focusState.isFocused) {
                                 TvFocusManager.searchFieldRequester = focusRequester
@@ -690,7 +756,29 @@ private fun SearchField(
                                 event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown ->
                                     onDownPressed()
                                 event.type == KeyEventType.KeyDown && event.key == Key.DirectionLeft -> {
-                                    TvFocusManager.moveFocusToDrawer()
+                                    TvFocusManager.requestDrawerFocus()
+                                    true
+                                }
+                                event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp -> {
+                                    // Top edge: consume so focus search cannot
+                                    // jump into the drawer.
+                                    true
+                                }
+                                event.type == KeyEventType.KeyDown &&
+                                        event.key == Key.Back && keyboardOpen -> {
+                                    // Fire TV delivers Back to the app while
+                                    // its keyboard is open: hide it here.
+                                    hideKeyboard()
+                                    true
+                                }
+                                event.type == KeyEventType.KeyDown &&
+                                        (event.key == Key.DirectionCenter ||
+                                                event.key == Key.Enter ||
+                                                event.key == Key.NumPadEnter) &&
+                                        !keyboardOpen -> {
+                                    // Reopen after Back hid it (field kept focus).
+                                    keyboard?.show()
+                                    keyboardAssumedShown = true
                                     true
                                 }
                                 else -> false
@@ -712,10 +800,16 @@ private fun SearchField(
                             onFocusChanged(fieldFocused || it.isFocused)
                         }
                         .onPreviewKeyEvent { event ->
-                            if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown) {
-                                onDownPressed()
-                            } else {
-                                false
+                            when {
+                                event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown ->
+                                    onDownPressed()
+                                event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp -> true
+                                event.type == KeyEventType.KeyDown &&
+                                        event.key == Key.Back && keyboardOpen -> {
+                                    hideKeyboard()
+                                    true
+                                }
+                                else -> false
                             }
                         }
                         .clickable {
@@ -802,11 +896,16 @@ private fun SearchResultCard(
                     if (event.type == KeyEventType.KeyDown) {
                         when {
                             isFirstInRow && event.key == Key.DirectionLeft -> {
-                                TvFocusManager.moveFocusToDrawer()
+                                TvFocusManager.requestDrawerFocus()
                                 true
                             }
                             event.key == Key.DirectionUp -> {
                                 onUpPressed?.invoke()
+                                true
+                            }
+                            event.key == Key.DirectionDown -> {
+                                // Only row: consume so focus search cannot
+                                // jump to the drawer account logo.
                                 true
                             }
                             else -> false

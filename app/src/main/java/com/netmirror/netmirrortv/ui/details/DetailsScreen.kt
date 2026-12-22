@@ -1,6 +1,11 @@
 package com.netmirror.netmirrortv.ui.details
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Spring
@@ -36,7 +41,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -75,12 +83,23 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.netmirror.netmirrortv.ui.theme.NetflixSansFontFamily
+import com.netmirror.netmirrortv.ui.home.CardBorderColor
+import com.netmirror.netmirrortv.ui.home.CardBorderWidth
+import com.netmirror.netmirrortv.ui.home.CardContainerColor
+import com.netmirror.netmirrortv.ui.home.CardFocusedContainerColor
+import com.netmirror.netmirrortv.ui.home.CardFocusedScale
 import com.netmirror.netmirrortv.ui.home.CardSpacing
+import com.netmirror.netmirrortv.ui.home.PosterFadeMs
+import com.netmirror.netmirrortv.ui.home.RowCardShape
 import com.netmirror.netmirrortv.ui.home.LandscapeAspectRatio
 import com.netmirror.netmirrortv.ui.home.PortraitAspectRatio
 import com.netmirror.netmirrortv.ui.home.RowEndPadding
@@ -109,7 +128,7 @@ private val FocusGlow = Color(0x66FFFFFF) // semi‑transparent white glow
 // ---- Shared motion / focus tokens (UI only) ----------------------------------------------
 private const val FocusAnimMs = 140
 private val FocusRingColor = Color.White
-private val HeroButtonShape = RoundedCornerShape(14.dp)
+private val HeroButtonShape = RoundedCornerShape(10.dp)
 private val EpisodeFocusedColor = Color(0xFF242424)
 private val EmphasizedDecelerate = CubicBezierEasing(0.2f, 0f, 0f, 1f)
 // Page-level scrolls (hero <-> tabs): one consistent, decelerating curve.
@@ -173,20 +192,14 @@ fun DetailsScreen(
             is DetailsUiState.Loading -> {
                 CircularProgressIndicator(
                     modifier = Modifier.align(Alignment.Center),
-                    color = Color.White
+                    color = Color(0xFFE50914)
                 )
             }
             is DetailsUiState.Error -> {
-                Column(
-                    modifier = Modifier.align(Alignment.Center),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(s.message, color = Color.White, fontSize = 18.sp)
-                    Spacer(Modifier.height(16.dp))
-                    Button(onClick = { viewModel.load(id, force = true) }) {
-                        Text("Retry")
-                    }
-                }
+                DetailsErrorView(
+                    message = s.message,
+                    onRetry = { viewModel.load(id, force = true) }
+                )
             }
             is DetailsUiState.Success -> {
                 val episodesState by viewModel.episodesState.collectAsState()
@@ -195,20 +208,12 @@ fun DetailsScreen(
                     viewModel.seedEpisodesFromDetails(s.data)
                 }
 
-                val context = LocalContext.current
                 DetailsContent(
                     data = s.data,
                     episodesState = episodesState,
                     onSeasonSelected = viewModel::selectSeason,
                     onLoadMoreEpisodes = viewModel::loadMoreEpisodes,
-                    onPlayClick = {
-                        val playId = if (s.data.type == "t") {
-                            PlaybackProgressStore.getSeriesLastEpisode(context, s.data.main_id)?.takeIf { it.isNotBlank() }
-                                ?: s.data.last_ep?.takeIf { it.isNotBlank() }
-                                ?: s.data.main_id
-                        } else {
-                            s.data.main_id
-                        }
+                    onPlayClick = { playId ->
                         navController.navigate(
                             Routes.player(
                                 id = playId,
@@ -237,6 +242,107 @@ fun DetailsScreen(
     }
 }
 
+/** Full-screen, Netflix TV style error page with a single, pre-focused retry button. */
+@Composable
+private fun DetailsErrorView(
+    message: String,
+    onRetry: () -> Unit
+) {
+    val retryFocusRequester = remember { FocusRequester() }
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (focused) 1.06f else 1f,
+        animationSpec = tween(FocusAnimMs),
+        label = "retryScale"
+    )
+
+    // Without this the remote has nothing selected on the error page.
+    LaunchedEffect(Unit) {
+        delay(150)
+        requestFocusSafely(retryFocusRequester)
+    }
+
+    ProvideTextStyle(LocalTextStyle.current.copy(fontFamily = NetflixSansFontFamily)) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                // Very soft red light from the top, fading into black.
+                .background(
+                    Brush.verticalGradient(
+                        0f to Color(0xFF2A0608),
+                        0.55f to Color.Black
+                    )
+                )
+                .padding(horizontal = 64.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.Warning,
+                contentDescription = null,
+                tint = Color(0xFFE50914),
+                modifier = Modifier.size(56.dp)
+            )
+            Spacer(Modifier.height(24.dp))
+            Text(
+                text = "Something went wrong",
+                color = Color.White,
+                fontSize = 30.sp,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = "We couldn't load this title. Check your internet connection and try again.",
+                color = Color.White.copy(alpha = 0.7f),
+                fontSize = 16.sp,
+                lineHeight = 24.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.widthIn(max = 460.dp)
+            )
+            Spacer(Modifier.height(32.dp))
+            Button(
+                onClick = onRetry,
+                interactionSource = interactionSource,
+                shape = RoundedCornerShape(6.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (focused) Color.White else Color.White.copy(alpha = 0.16f),
+                    contentColor = if (focused) Color.Black else Color.White
+                ),
+                contentPadding = PaddingValues(horizontal = 36.dp, vertical = 12.dp),
+                modifier = Modifier
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                    }
+                    .focusRequester(retryFocusRequester)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Refresh,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(Modifier.width(10.dp))
+                Text("Try Again", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            }
+            if (message.isNotBlank()) {
+                Spacer(Modifier.height(32.dp))
+                // The original error text, kept small for troubleshooting.
+                Text(
+                    text = message,
+                    color = Color.White.copy(alpha = 0.4f),
+                    fontSize = 12.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.widthIn(max = 560.dp)
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
 @Composable
 private fun DetailsContent(
@@ -244,78 +350,28 @@ private fun DetailsContent(
     episodesState: EpisodesUiState,
     onSeasonSelected: (String) -> Unit,
     onLoadMoreEpisodes: () -> Unit,
-    onPlayClick: (TitleDetailsResponse) -> Unit,
+    onPlayClick: (String) -> Unit,
     onAddClick: (TitleDetailsResponse, Boolean) -> Unit,
-    onEpisodeClick: (Episode) -> Unit = { onPlayClick(data) },
+    onEpisodeClick: (Episode) -> Unit = {},
     onSuggestionClick: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
-    val localProgress = remember(data.main_id, data.type, data.last_ep) {
-        PlaybackProgressStore.getProgressInfo(
-            context = context,
-            mainId = data.main_id,
-            type = data.type,
-            lastEp = data.last_ep
-        )
+
+    // Re-read local progress every time Details comes back to the front (e.g. returning
+    // from Player), so Play -> Resume, the S1 E3 label, progress bar and remaining time
+    // update immediately instead of showing the state from first composition.
+    var playStateRefreshTick by remember { mutableIntStateOf(0) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME, LocalLifecycleOwner.current) {
+        playStateRefreshTick++
     }
 
-    val storedRatio = remember(data.main_id) {
-        PlaybackProgressStore.getProgressRatio(context, data.main_id)
-            ?: PlaybackProgressStore.getProgressRatio(context, data.main_id.removePrefix("SE_"))
-    }
-
-    val progressInfo = remember(data, localProgress, storedRatio) {
-        if (localProgress != null) {
-            localProgress
-        } else if (data.isSeries && !data.last_ep.isNullOrBlank()) {
-            val ep = data.episodes?.filterNotNull()?.firstOrNull { it.id == data.last_ep }
-            val epComplate = ep?.complate?.toFloatOrNull()?.div(100f)?.coerceIn(0f, 1f)
-            if (epComplate != null && epComplate > 0.01f) {
-                val durationStr = ep.info?.firstOrNull { it.contains("m") || it.contains("h") || it.contains("min") }
-                    ?: data.runtime
-                val durationSec = parseDurationToSeconds(durationStr)
-                val remainingSec = if (durationSec > 0) ((1f - epComplate) * durationSec).toLong() else 0L
-                val remainingText = if (remainingSec > 0) PlaybackProgressStore.formatRemainingTime(remainingSec) else ""
-                ProgressInfo(
-                    ratio = epComplate,
-                    remainingSeconds = remainingSec,
-                    remainingText = remainingText,
-                    targetPlayId = data.last_ep
-                )
-            } else if (!data.resume_title.isNullOrBlank()) {
-                ProgressInfo(
-                    ratio = 0.35f,
-                    remainingSeconds = 0L,
-                    remainingText = "",
-                    targetPlayId = data.last_ep
-                )
-            } else {
-                null
-            }
-        } else if (storedRatio != null && storedRatio > 0.01f) {
-            val durationSec = parseDurationToSeconds(data.runtime)
-            val remainingSec = if (durationSec > 0) ((1f - storedRatio) * durationSec).toLong() else 0L
-            val remainingText = if (remainingSec > 0) PlaybackProgressStore.formatRemainingTime(remainingSec) else ""
-            ProgressInfo(
-                ratio = storedRatio,
-                remainingSeconds = remainingSec,
-                remainingText = remainingText,
-                targetPlayId = data.main_id
-            )
-        } else if (!data.resume_title.isNullOrBlank() || data.row?.contains("Continue", ignoreCase = true) == true) {
-            val durationSec = parseDurationToSeconds(data.runtime)
-            val fallbackRatio = 0.35f
-            val remainingSec = if (durationSec > 0) ((1f - fallbackRatio) * durationSec).toLong() else 0L
-            val remainingText = if (remainingSec > 0) PlaybackProgressStore.formatRemainingTime(remainingSec) else ""
-            ProgressInfo(
-                ratio = fallbackRatio,
-                remainingSeconds = remainingSec,
-                remainingText = remainingText,
-                targetPlayId = data.main_id
-            )
-        } else {
-            null
-        }
+    val playState = remember(
+        data,
+        episodesState.episodes,
+        episodesState.seasonId,
+        playStateRefreshTick
+    ) {
+        resolvePlayButtonState(context, data, episodesState)
     }
 
     val playFocusRequester = remember { FocusRequester() }
@@ -329,6 +385,8 @@ private fun DetailsContent(
     var isInWatchlist by remember(data.main_id, ott) {
         mutableStateOf(WatchlistStore.isInWatchlist(context, ott, videoId))
     }
+    // A new instance on every click, so the toast timer restarts on rapid presses.
+    var watchlistToast by remember(data.main_id) { mutableStateOf<WatchlistToastData?>(null) }
 
     val scrollState = rememberScrollState()
     val coroutineScope = rememberCoroutineScope()
@@ -367,102 +425,106 @@ private fun DetailsContent(
         }
     }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val screenHeight = maxHeight
-        val density = LocalDensity.current
-        val screenHeightPx = with(density) { screenHeight.roundToPx() }
+    ProvideTextStyle(LocalTextStyle.current.copy(fontFamily = NetflixSansFontFamily)) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val screenHeight = maxHeight
+            val density = LocalDensity.current
+            val screenHeightPx = with(density) { screenHeight.roundToPx() }
 
-        val episodesBringIntoViewSpec = remember(screenHeightPx, scrollState) {
-            object : BringIntoViewSpec {
-                override val scrollAnimationSpec: AnimationSpec<Float> = FocusScrollSpec
+            val episodesBringIntoViewSpec = remember(screenHeightPx, scrollState) {
+                object : BringIntoViewSpec {
+                    override val scrollAnimationSpec: AnimationSpec<Float> = FocusScrollSpec
 
-                override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
-                    val itemCenter = offset + size / 2f
-                    val containerCenter = containerSize / 2f
-                    val desiredDelta = itemCenter - containerCenter
-                    // Prevent scrolling above screenHeightPx so content above tabs never peeks through
-                    val minAllowedDelta = (screenHeightPx - scrollState.value).toFloat()
-                    return desiredDelta.coerceAtLeast(minAllowedDelta)
+                    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
+                        val itemCenter = offset + size / 2f
+                        val containerCenter = containerSize / 2f
+                        val desiredDelta = itemCenter - containerCenter
+                        // Prevent scrolling above screenHeightPx so content above tabs never peeks through
+                        val minAllowedDelta = (screenHeightPx - scrollState.value).toFloat()
+                        return desiredDelta.coerceAtLeast(minAllowedDelta)
+                    }
                 }
             }
-        }
 
-        CompositionLocalProvider(LocalBringIntoViewSpec provides pageBringIntoViewSpec) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .focusGroup()
-                    .focusRestorer {
-                        if (pendingEpisodeRestoreIndex >= 0) episodeRestoreTarget ?: playFocusRequester
-                        else playFocusRequester
-                    }
-                    .verticalScroll(scrollState)
-            ) {
-
-                Box(
+            CompositionLocalProvider(LocalBringIntoViewSpec provides pageBringIntoViewSpec) {
+                Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(screenHeight)
+                        .fillMaxSize()
+                        .focusGroup()
+                        .focusRestorer {
+                            if (pendingEpisodeRestoreIndex >= 0) episodeRestoreTarget ?: playFocusRequester
+                            else playFocusRequester
+                        }
+                        .verticalScroll(scrollState)
                 ) {
 
-                    // ===========================
-                    // Background Poster
-                    // ===========================
-                    AsyncImage(
-                        model = remember(data.posterUrl, data.img_referer) {
-                            ImageRequest.Builder(context)
-                                .data(data.posterUrl)
-                                .apply {
-                                    val referer = data.img_referer
-                                    if (!referer.isNullOrBlank()) {
-                                        setHeader("Referer", referer)
-                                    }
-                                    setHeader("X-Requested-With", Constants.X_REQUESTED_WITH)
-                                }
-                                .crossfade(true)
-                                .build()
-                        },
-                        contentDescription = data.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxSize()
-                    )
-
                     Box(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.linearGradient(
-                                    colors = listOf(
-                                        Color.Black.copy(alpha = 0.92f),
-                                        Color.Black.copy(alpha = 0.70f),
-                                        Color.Black.copy(alpha = 0.50f),
-                                        Color.Transparent
-                                    ),
-                                    start = Offset(
-                                        x = 0f,
-                                        y = Float.POSITIVE_INFINITY
-                                    ),
-                                    end = Offset(
-                                        x = Float.POSITIVE_INFINITY,
-                                        y = 0f
+                            .fillMaxWidth()
+                            .height(screenHeight)
+                    ) {
+
+                        // ===========================
+                        // Background Poster
+                        // ===========================
+                        AsyncImage(
+                            model = remember(data.posterUrl, data.img_referer) {
+                                ImageRequest.Builder(context)
+                                    .data(data.posterUrl)
+                                    .apply {
+                                        val referer = data.img_referer
+                                        if (!referer.isNullOrBlank()) {
+                                            setHeader("Referer", referer)
+                                        }
+                                        setHeader("X-Requested-With", Constants.X_REQUESTED_WITH)
+                                    }
+                                    .crossfade(true)
+                                    .build()
+                            },
+                            contentDescription = data.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxSize()
+                        )
+
+                        // Netflix-style scrims: dark on the left for the text, fading into the artwork on the right.
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.horizontalGradient(
+                                        0.00f to Color.Black.copy(alpha = 0.96f),
+                                        0.38f to Color.Black.copy(alpha = 0.82f),
+                                        0.65f to Color.Black.copy(alpha = 0.30f),
+                                        1.00f to Color.Transparent
                                     )
                                 )
-                            )
-                    )
+                        )
 
-                    // Soft fade into the tabs section so the hero never ends on a hard edge.
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .fillMaxHeight(0.25f)
-                            .background(
-                                Brush.verticalGradient(
-                                    colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.9f))
+                        // Soft top vignette
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .fillMaxHeight(0.22f)
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent)
+                                    )
                                 )
-                            )
-                    )
+                        )
+
+                        // Soft fade into the tabs section so the hero never ends on a hard edge.
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .fillMaxHeight(0.40f)
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.55f), Color.Black)
+                                    )
+                                )
+                        )
 
 //                    // Vertical Gradient
 //                    Box(
@@ -478,211 +540,221 @@ private fun DetailsContent(
 //                            )
 //                    )
 
-                    // ===========================
-                    // Bottom Left Content
-                    // ===========================
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .fillMaxWidth(0.65f)
-                            .padding(
-                                start = 48.dp,
-                                end = 24.dp,
-                                bottom = 20.dp
-                            )
-                            .focusGroup()
-                            .focusRestorer()
-                            .onFocusChanged { state ->
-                                if (state.hasFocus && hasInitializedFocus) {
-                                    coroutineScope.launch { scrollState.animateScrollTo(0, animationSpec = PageScrollSpec) }
-                                }
-                            },
-                        horizontalAlignment = Alignment.Start
-                    ) {
+                        // ===========================
+                        // Bottom Left Content
+                        // ===========================
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .fillMaxWidth(0.65f)
+                                .padding(
+                                    start = 48.dp,
+                                    end = 24.dp,
+                                    bottom = 20.dp
+                                )
+                                .focusGroup()
+                                .focusRestorer()
+                                .onFocusChanged { state ->
+                                    if (state.hasFocus && hasInitializedFocus) {
+                                        coroutineScope.launch { scrollState.animateScrollTo(0, animationSpec = PageScrollSpec) }
+                                    }
+                                },
+                            horizontalAlignment = Alignment.Start
+                        ) {
 
-                        // OTT Logo
-                        data.ott_logo?.logo?.let { logoUrl ->
-                            StaggeredReveal(delayMillis = 0) {
-                                AsyncImage(
-                                    model = remember(logoUrl, data.img_referer) {
-                                        ImageRequest.Builder(context)
-                                            .data(logoUrl)
-                                            .apply {
-                                                val referer = data.img_referer
-                                                if (!referer.isNullOrBlank()) {
-                                                    setHeader("Referer", referer)
+                            // OTT Logo
+                            data.ott_logo?.logo?.let { logoUrl ->
+                                StaggeredReveal(delayMillis = 0) {
+                                    AsyncImage(
+                                        model = remember(logoUrl, data.img_referer) {
+                                            ImageRequest.Builder(context)
+                                                .data(logoUrl)
+                                                .apply {
+                                                    val referer = data.img_referer
+                                                    if (!referer.isNullOrBlank()) {
+                                                        setHeader("Referer", referer)
+                                                    }
+                                                    setHeader("X-Requested-With", Constants.X_REQUESTED_WITH)
                                                 }
-                                                setHeader("X-Requested-With", Constants.X_REQUESTED_WITH)
-                                            }
-                                            .crossfade(true)
-                                            .build()
-                                    },
-                                    contentDescription = data.ott,
-                                    modifier = Modifier
-                                        .widthIn(max = 120.dp)
-                                        .heightIn(max = 180.dp)
-                                        .padding(bottom = 19.dp)
-                                    ,
-                                    contentScale = ContentScale.Fit
-                                )
-                            }
-                        }
-
-                        // Title
-                        StaggeredReveal(delayMillis = 60) {
-                            Text(
-                                text = data.title,
-                                color = Color.White,
-                                fontSize = 42.sp,
-                                fontWeight = FontWeight.Bold,
-                                fontFamily = NetflixSansFontFamily,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                style = TextStyle(
-                                    shadow = Shadow(
-                                        color = Color.Black.copy(alpha = 0.8f),
-                                        offset = Offset(0f, 4f),
-                                        blurRadius = 16f
+                                                .crossfade(true)
+                                                .build()
+                                        },
+                                        contentDescription = data.ott,
+                                        modifier = Modifier
+                                            .widthIn(max = 120.dp)
+                                            .heightIn(max = 180.dp)
+                                            .padding(bottom = 19.dp)
+                                        ,
+                                        contentScale = ContentScale.Fit
                                     )
-                                )
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(16.dp))
-
-                        // Meta
-                        StaggeredReveal(delayMillis = 120) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                data.year?.let { MetaBadge(it) }
-                                data.ua?.let { MetaBadge(it) }
-                                data.hdsd?.let { MetaBadge(it) }
-
-                                data.runtime?.let {
-                                    MetaBadge(it)
                                 }
                             }
-                        }
 
-                        Spacer(modifier = Modifier.height(18.dp))
-
-                        // Languages
-                        data.lang?.takeIf { it.isNotEmpty() }?.let { langs ->
-                            StaggeredReveal(delayMillis = 180) {
-                                LanguagesRow(langs.map { it.l }, defaultBringIntoViewSpec)
-                            }
-                            Spacer(modifier = Modifier.height(18.dp))
-                        }
-
-                        // Description
-                        data.desc?.let {
-                            StaggeredReveal(delayMillis = 240) {
+                            // Title
+                            StaggeredReveal(delayMillis = 60) {
                                 Text(
-                                    text = it,
-                                    color = Color.White.copy(alpha = 0.9f),
-                                    fontSize = 15.sp,
-                                    maxLines = 3,
+                                    text = data.title,
+                                    color = Color.White,
+                                    fontSize = 46.sp,
+                                    lineHeight = 50.sp,
+                                    letterSpacing = (-0.5).sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = NetflixSansFontFamily,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
-                                    lineHeight = 24.sp,
                                     style = TextStyle(
                                         shadow = Shadow(
-                                            color = Color.Black.copy(alpha = 0.4f),
-                                            offset = Offset(0f, 2f),
-                                            blurRadius = 8f
+                                            color = Color.Black.copy(alpha = 0.8f),
+                                            offset = Offset(0f, 4f),
+                                            blurRadius = 16f
                                         )
                                     )
                                 )
                             }
-                        }
 
-                        Spacer(modifier = Modifier.height(32.dp))
+                            Spacer(modifier = Modifier.height(16.dp))
 
-                        // Buttons
-                        StaggeredReveal(delayMillis = 300) {
-                            Row(
-                                modifier = Modifier
-                                    .focusGroup()
-                                    .focusRestorer(),
-                                horizontalArrangement = Arrangement.spacedBy(20.dp),
-                                verticalAlignment = Alignment.Top
-                            ) {
-                                PlayButton(
-                                    onClick = { onPlayClick(data) },
-                                    progressInfo = progressInfo,
-                                    resumeTitle = data.resume_title,
-                                    isSeries = data.isSeries,
-                                    focusRequester = playFocusRequester
-                                )
+                            // Meta
+                            StaggeredReveal(delayMillis = 120) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    data.year?.let { MetaText(it) }
+                                    data.ua?.let { MetaBadge(it) }
+                                    data.runtime?.let { MetaText(it) }
+                                    data.hdsd?.let { MetaBadge(it) }
+                                }
+                            }
 
-                                AddButton(
-                                    onClick = {
-                                        val wasInWatchlist = isInWatchlist
-                                        isInWatchlist = !wasInWatchlist
-                                        onAddClick(data, wasInWatchlist)
-                                    },
-                                    isInWatchlist = isInWatchlist,
-                                    focusRequester = addFocusRequester
-                                )
+                            Spacer(modifier = Modifier.height(18.dp))
+
+                            // Languages
+                            data.lang?.takeIf { it.isNotEmpty() }?.let { langs ->
+                                StaggeredReveal(delayMillis = 180) {
+                                    LanguagesRow(langs.map { it.l }, defaultBringIntoViewSpec)
+                                }
+                                Spacer(modifier = Modifier.height(18.dp))
+                            }
+
+                            // Description
+                            data.desc?.let {
+                                StaggeredReveal(delayMillis = 240) {
+                                    Text(
+                                        text = it,
+                                        color = Color.White.copy(alpha = 0.85f),
+                                        fontSize = 16.sp,
+                                        fontFamily = NetflixSansFontFamily,
+                                        modifier = Modifier.widthIn(max = 560.dp),
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis,
+                                        lineHeight = 26.sp,
+                                        style = TextStyle(
+                                            shadow = Shadow(
+                                                color = Color.Black.copy(alpha = 0.4f),
+                                                offset = Offset(0f, 2f),
+                                                blurRadius = 8f
+                                            )
+                                        )
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(32.dp))
+
+                            // Buttons
+                            StaggeredReveal(delayMillis = 300) {
+                                Row(
+                                    modifier = Modifier
+                                        .focusGroup()
+                                        .focusRestorer(),
+                                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                                    verticalAlignment = Alignment.Top
+                                ) {
+                                    PlayButton(
+                                        onClick = { onPlayClick(playState.targetPlayId) },
+                                        state = playState,
+                                        focusRequester = playFocusRequester
+                                    )
+
+                                    AddButton(
+                                        onClick = {
+                                            val wasInWatchlist = isInWatchlist
+                                            isInWatchlist = !wasInWatchlist
+                                            onAddClick(data, wasInWatchlist)
+                                            watchlistToast = WatchlistToastData(added = !wasInWatchlist)
+                                        },
+                                        isInWatchlist = isInWatchlist,
+                                        focusRequester = addFocusRequester
+                                    )
+                                }
                             }
                         }
-                    }
-                } // end hero Box
+                    } // end hero Box
 
-                // ===========================
-                // Tabs Section (Episodes / More Like This / More About)
-                // ===========================
-                DetailsTabsSection(
-                    data = data,
-                    episodesState = episodesState,
-                    onSeasonSelected = onSeasonSelected,
-                    onLoadMoreEpisodes = onLoadMoreEpisodes,
-                    defaultBringIntoViewSpec = defaultBringIntoViewSpec,
-                    minHeight = screenHeight,
-                    onEpisodeClick = { index, episode ->
-                        pendingEpisodeRestoreIndex = index
-                        onEpisodeClick(episode)
-                    },
-                    pendingEpisodeRestoreIndex = pendingEpisodeRestoreIndex,
-                    onEpisodeRestored = { success ->
-                        if (pendingEpisodeRestoreIndex >= 0) {
-                            pendingEpisodeRestoreIndex = -1
-                            if (!success) requestFocusSafely(playFocusRequester)
-                        }
-                    },
-                    onRestoreTarget = { episodeRestoreTarget = it },
-                    onSuggestionClick = onSuggestionClick,
-                    onTabsFocused = {
-                        if (hasInitializedFocus) {
-                            coroutineScope.launch {
-                                scrollState.animateScrollTo(
-                                    screenHeightPx,
-                                    animationSpec = PageScrollSpec
-                                )
+                    // ===========================
+                    // Tabs Section (Episodes / More Like This / More About)
+                    // ===========================
+                    DetailsTabsSection(
+                        data = data,
+                        episodesState = episodesState,
+                        onSeasonSelected = onSeasonSelected,
+                        onLoadMoreEpisodes = onLoadMoreEpisodes,
+                        defaultBringIntoViewSpec = defaultBringIntoViewSpec,
+                        minHeight = screenHeight,
+                        onEpisodeClick = { index, episode ->
+                            pendingEpisodeRestoreIndex = index
+                            onEpisodeClick(episode)
+                        },
+                        pendingEpisodeRestoreIndex = pendingEpisodeRestoreIndex,
+                        onEpisodeRestored = { success ->
+                            if (pendingEpisodeRestoreIndex >= 0) {
+                                pendingEpisodeRestoreIndex = -1
+                                if (!success) requestFocusSafely(playFocusRequester)
                             }
+                        },
+                        onRestoreTarget = { episodeRestoreTarget = it },
+                        onSuggestionClick = onSuggestionClick,
+                        onTabsFocused = {
+                            if (hasInitializedFocus) {
+                                coroutineScope.launch {
+                                    scrollState.animateScrollTo(
+                                        screenHeightPx,
+                                        animationSpec = PageScrollSpec
+                                    )
+                                }
+                            }
+                        },
+                        onEpisodesFocusChanged = { hasFocus ->
+                            // While focus is among episode rows, let the outer page
+                            // scroll with episodesBringIntoViewSpec to center focused episode rows vertically
+                            // without scrolling above screenHeightPx (preventing hero content above tabs from showing);
+                            // otherwise keep it NoOp'd so it doesn't fight the manual jumps above.
+                            pageBringIntoViewSpec =
+                                if (hasFocus) episodesBringIntoViewSpec else NoOpBringIntoViewSpec
+                        },
+                        onMoreAboutFocusChanged = { hasFocus ->
+                            // While focus is among more about items, center them vertically
+                            // without scrolling above screenHeightPx
+                            pageBringIntoViewSpec =
+                                if (hasFocus) episodesBringIntoViewSpec else NoOpBringIntoViewSpec
                         }
-                    },
-                    onEpisodesFocusChanged = { hasFocus ->
-                        // While focus is among episode rows, let the outer page
-                        // scroll with episodesBringIntoViewSpec to center focused episode rows vertically
-                        // without scrolling above screenHeightPx (preventing hero content above tabs from showing);
-                        // otherwise keep it NoOp'd so it doesn't fight the manual jumps above.
-                        pageBringIntoViewSpec =
-                            if (hasFocus) episodesBringIntoViewSpec else NoOpBringIntoViewSpec
-                    },
-                    onMoreAboutFocusChanged = { hasFocus ->
-                        // While focus is among more about items, center them vertically
-                        // without scrolling above screenHeightPx
-                        pageBringIntoViewSpec =
-                            if (hasFocus) episodesBringIntoViewSpec else NoOpBringIntoViewSpec
-                    }
-                )
+                    )
 
-                Spacer(modifier = Modifier.height(48.dp))
-            }
-        } // end CompositionLocalProvider (NoOpBringIntoViewSpec)
-    } // end BoxWithConstraints
+                    Spacer(modifier = Modifier.height(48.dp))
+                }
+            } // end CompositionLocalProvider (NoOpBringIntoViewSpec)
+
+            // Overlay: drawn above the page, never takes D-pad focus.
+            WatchlistToast(
+                toast = watchlistToast,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 8.dp)
+                    .zIndex(10f)
+            )
+        } // end BoxWithConstraints
+    } // end ProvideTextStyle
 
     LaunchedEffect(Unit) {
         if (pendingEpisodeRestoreIndex >= 0) {
@@ -733,18 +805,28 @@ private fun StaggeredReveal(
 }
 
 @Composable
+private fun MetaText(text: String) {
+    Text(
+        text = text,
+        color = Color.White.copy(alpha = 0.80f),
+        fontSize = 15.sp,
+        fontWeight = FontWeight.Medium
+    )
+}
+
+// Small outlined box, like the maturity-rating / HD tags on Netflix.
+@Composable
 private fun MetaBadge(text: String) {
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(Color.White.copy(alpha = 0.12f))
-            .border(1.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(6.dp))
-            .padding(horizontal = 10.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(4.dp))
+            .border(1.dp, Color.White.copy(alpha = 0.55f), RoundedCornerShape(4.dp))
+            .padding(horizontal = 8.dp, vertical = 2.dp)
     ) {
         Text(
             text = text,
-            color = Color.White.copy(alpha = 0.92f),
-            fontSize = 13.sp,
+            color = Color.White.copy(alpha = 0.85f),
+            fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold
         )
     }
@@ -794,12 +876,12 @@ private fun LanguageChip(
         label = "langBorder"
     )
     val backgroundColor by animateColorAsState(
-        targetValue = if (isFocused) AccentGreen else Color.White.copy(alpha = 0.10f),
+        targetValue = if (isFocused) Color.White else Color.White.copy(alpha = 0.08f),
         animationSpec = tween(FocusAnimMs),
         label = "langBackground"
     )
     val textColor by animateColorAsState(
-        targetValue = if (isFocused) Color.Black else AccentGreen,
+        targetValue = if (isFocused) Color.Black else Color.White.copy(alpha = 0.85f),
         animationSpec = tween(FocusAnimMs),
         label = "langText"
     )
@@ -810,14 +892,14 @@ private fun LanguageChip(
             .bringIntoViewRequester(bringIntoViewRequester)
             .clip(RoundedCornerShape(24.dp))
             .background(backgroundColor)
-            .border(2.dp, borderColor, RoundedCornerShape(24.dp))
+            .border(1.dp, borderColor, RoundedCornerShape(24.dp))
             .focusable(interactionSource = interactionSource)
             .padding(horizontal = 18.dp, vertical = 8.dp)
     ) {
         Text(
             text = text,
             color = textColor,
-            fontSize = 13.sp,
+            fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold
         )
     }
@@ -848,12 +930,144 @@ private fun parseDurationToSeconds(durationStr: String?): Long {
     return totalSec
 }
 
+/**
+ * Single source of truth for the hero Play/Resume button, for both movies and series.
+ * The button label, S1 E3 episode label, progress bar, remaining time and the id that
+ * actually plays all come from this one state, so they can never disagree.
+ */
+private data class PlayButtonState(
+    val targetPlayId: String,
+    val isResume: Boolean,
+    val episodeLabel: String? = null,
+    val ratio: Float? = null,
+    val remainingText: String = ""
+)
+
+private fun resolvePlayButtonState(
+    context: android.content.Context,
+    data: TitleDetailsResponse,
+    episodesState: EpisodesUiState
+): PlayButtonState {
+    val isSeries = data.isSeries
+
+    // Series: local last episode wins, then the server's last_ep, then the first
+    // episode (fresh start), then main_id as a last resort.
+    val localLastEpisodeId = if (isSeries) {
+        PlaybackProgressStore.getSeriesLastEpisode(context, data.main_id)
+            ?.takeIf { it.isNotBlank() && !it.contains(':') }
+    } else {
+        null
+    }
+    val firstEpisodeId = data.episodes?.filterNotNull()?.firstOrNull()?.id
+        ?.takeIf { it.isNotBlank() }
+        ?: episodesState.episodes.firstOrNull()?.id?.takeIf { it.isNotBlank() }
+    val targetPlayId = if (isSeries) {
+        localLastEpisodeId
+            ?: data.last_ep?.takeIf { it.isNotBlank() }
+            ?: firstEpisodeId
+            ?: data.main_id
+    } else {
+        data.main_id
+    }
+
+    // Real progress only -- no fake fallback ratio. Local first, then the server's
+    // episode completion percentage.
+    val localProgress = PlaybackProgressStore.getProgressInfo(
+        context = context,
+        mainId = data.main_id,
+        type = data.type,
+        lastEp = data.last_ep
+    )
+    var ratio = localProgress?.ratio
+    var remainingText = localProgress?.remainingText.orEmpty()
+    if (ratio == null && isSeries) {
+        val targetEpisode = (data.episodes?.filterNotNull().orEmpty() + episodesState.episodes)
+            .firstOrNull { it.id == targetPlayId }
+        val serverRatio = targetEpisode?.complate?.toFloatOrNull()?.div(100f)?.coerceIn(0f, 1f)
+        if (serverRatio != null && serverRatio > 0.01f && serverRatio < 0.99f) {
+            ratio = serverRatio
+            val durationStr = targetEpisode?.info
+                ?.firstOrNull { it.contains("m") || it.contains("h") || it.contains("min") }
+                ?: data.runtime
+            val durationSec = parseDurationToSeconds(durationStr)
+            val remainingSec = if (durationSec > 0) ((1f - serverRatio) * durationSec).toLong() else 0L
+            remainingText = if (remainingSec > 0) {
+                PlaybackProgressStore.formatRemainingTime(remainingSec)
+            } else {
+                ""
+            }
+        }
+    }
+    if (ratio != null && (ratio <= 0.01f || ratio >= 0.99f)) {
+        // Barely started or effectively finished: treat as fresh Play, no bar.
+        ratio = null
+        remainingText = ""
+    }
+
+    // Resume title: local (matches the local last episode) before server.
+    val resumeTitle = if (isSeries) {
+        if (localLastEpisodeId != null) {
+            PlaybackProgressStore.getSeriesResumeTitle(context, data.main_id)
+                ?.takeIf { it.isNotBlank() }
+                ?: data.resume_title?.takeIf { it.isNotBlank() }
+        } else {
+            data.resume_title?.takeIf { it.isNotBlank() }
+                ?: PlaybackProgressStore.getSeriesResumeTitle(context, data.main_id)
+                    ?.takeIf { it.isNotBlank() }
+        }
+    } else {
+        null
+    }
+
+    val hasStartedEpisode = isSeries &&
+            (localLastEpisodeId != null || !data.last_ep.isNullOrBlank())
+    val isResume = ratio != null || (hasStartedEpisode && resumeTitle != null)
+
+    // "S1 E3" label: from the resume title first, then from the loaded episode list.
+    val episodeLabel = if (isSeries && isResume) {
+        val fromTitle = resumeTitle?.let { title ->
+            Regex("""S\s*(\d+)\s*[:\-]?\s*E\s*(\d+)""", RegexOption.IGNORE_CASE)
+                .find(title)
+                ?.let { "S${it.groupValues[1]} E${it.groupValues[2]}" }
+        }
+        fromTitle ?: run {
+            val targetEpisode = (data.episodes?.filterNotNull().orEmpty() + episodesState.episodes)
+                .firstOrNull { it.id == targetPlayId }
+            val episodeNumber = targetEpisode?.ep?.filter { it.isDigit() }
+                ?.takeIf { it.isNotBlank() }
+            val season = data.season.orEmpty()
+                .firstOrNull { it.id == episodesState.seasonId }
+                ?: data.season.orEmpty().firstOrNull { it.selected == true }
+                ?: data.season.orEmpty().firstOrNull()
+            val seasonNumber = season?.s
+                ?.let { Regex("""\d+""").find(it)?.value }
+                ?: data.season.orEmpty().indexOf(season)
+                    .takeIf { it >= 0 }?.plus(1)?.toString()
+
+            when {
+                episodeNumber != null && seasonNumber != null -> "S$seasonNumber E$episodeNumber"
+                episodeNumber != null -> "E$episodeNumber"
+                else -> resumeTitle?.substringBefore(" -")?.trim()
+                    ?.takeIf { it.isNotBlank() }?.take(18)
+            }
+        }
+    } else {
+        null
+    }
+
+    return PlayButtonState(
+        targetPlayId = targetPlayId,
+        isResume = isResume,
+        episodeLabel = episodeLabel,
+        ratio = ratio,
+        remainingText = remainingText
+    )
+}
+
 @Composable
 private fun PlayButton(
     onClick: () -> Unit,
-    progressInfo: ProgressInfo? = null,
-    resumeTitle: String? = null,
-    isSeries: Boolean = false,
+    state: PlayButtonState,
     focusRequester: FocusRequester = remember { FocusRequester() }
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -878,12 +1092,24 @@ private fun PlayButton(
         label = "playContent"
     )
 
-    val isResume = progressInfo != null || !resumeTitle.isNullOrBlank()
-    val buttonWidth = if (isResume) {
-        if (isSeries && !resumeTitle.isNullOrBlank()) 230.dp else 200.dp
-    } else {
-        180.dp
-    }
+    val isResume = state.isResume
+    // Width animates smoothly when Play becomes Resume / the S1 E3 label appears
+    // (e.g. after returning from Player), instead of jumping.
+    val buttonWidth by animateDpAsState(
+        targetValue = when {
+            state.episodeLabel != null -> 250.dp
+            isResume -> 200.dp
+            else -> 180.dp
+        },
+        animationSpec = tween(FocusAnimMs),
+        label = "playButtonWidth"
+    )
+    // Progress bar fill also animates to the latest ratio on return.
+    val animatedRatio by animateFloatAsState(
+        targetValue = (state.ratio ?: 0f).coerceIn(0f, 1f),
+        animationSpec = tween(320),
+        label = "playProgressRatio"
+    )
 
     Column(
         horizontalAlignment = Alignment.Start,
@@ -906,7 +1132,7 @@ private fun PlayButton(
                     clip = false
                 }
                 .focusRequester(focusRequester),
-            shape = RoundedCornerShape(14.dp),
+            shape = HeroButtonShape,
             colors = ButtonDefaults.buttonColors(
                 containerColor = background,
                 contentColor = contentColor
@@ -926,30 +1152,32 @@ private fun PlayButton(
             Spacer(Modifier.width(10.dp))
 
             Text(
-                text = if (isResume) "RESUME" else "PLAY NOW",
+                text = if (isResume) "Resume" else "Play",
                 color = contentColor,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 1.sp
+                fontSize = 18.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = NetflixSansFontFamily
             )
 
-            // Only for Series: Resume Episode Title (e.g. "S1:E3 Episode Name")
-            if (isSeries && !resumeTitle.isNullOrBlank()) {
+            // Only for series resume: episode label, e.g. "S1 E3"
+            if (state.episodeLabel != null) {
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = resumeTitle.substringBefore(" -").trim(),
-                    color = contentColor,
+                    text = state.episodeLabel,
+                    color = contentColor.copy(alpha = 0.75f),
                     fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1
+                    fontWeight = FontWeight.Medium,
+                    fontFamily = NetflixSansFontFamily,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
 
         Spacer(Modifier.width(8.dp))
 
-        // Progress bar & Left Time text below Resume button
-        if (progressInfo != null && progressInfo.ratio > 0f) {
+        // Progress bar & Left Time text below Resume button (real progress only)
+        if (state.ratio != null && state.ratio > 0f) {
             Column(
                 modifier = Modifier
                     .width(buttonWidth)
@@ -966,16 +1194,16 @@ private fun PlayButton(
                 ) {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth(fraction = progressInfo.ratio.coerceIn(0.02f, 1f))
+                            .fillMaxWidth(fraction = animatedRatio.coerceIn(0.02f, 1f))
                             .fillMaxHeight()
                             .clip(RoundedCornerShape(3.dp))
                             .background(Color(0xFFE50914))
                     )
                 }
 
-                if (progressInfo.remainingText.isNotBlank()) {
+                if (state.remainingText.isNotBlank()) {
                     Text(
-                        text = progressInfo.remainingText,
+                        text = state.remainingText,
                         color = Color.White.copy(alpha = 0.85f),
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium
@@ -1019,7 +1247,7 @@ private fun AddButton(
         onClick = onClick,
         interactionSource = interactionSource,
         modifier = Modifier
-            .height(52.dp)
+            .size(52.dp)
             .graphicsLayer {
                 val p = focusProgress.value
                 val s = lerp(1f, 1.08f, p)
@@ -1027,19 +1255,20 @@ private fun AddButton(
                 scaleY = s
                 // Shadow follows the rounded button shape instead of a rectangle.
                 shadowElevation = lerp(0f, 24f, p)
-                shape = HeroButtonShape
+                shape = CircleShape
                 clip = false
             }
             .focusRequester(focusRequester),
-        shape = RoundedCornerShape(14.dp),
+        shape = CircleShape,
         border = BorderStroke(
-            1.dp,
-            Color.White.copy(alpha = 0.20f)
+            1.5.dp,
+            Color.White.copy(alpha = 0.35f)
         ),
         colors = ButtonDefaults.outlinedButtonColors(
             containerColor = background,
             contentColor = contentColor
-        )
+        ),
+        contentPadding = PaddingValues(0.dp)
     ) {
 
         Icon(
@@ -1048,10 +1277,72 @@ private fun AddButton(
                     Icons.Default.Check
                 else
                     Icons.Default.Add,
-            contentDescription = null,
+            contentDescription = if (isInWatchlist) "In My List" else "Add to My List",
             tint = contentColor,
             modifier = Modifier.size(22.dp)
         )
+    }
+}
+
+// ===========================================================
+// Watchlist toast (top of screen)
+// ===========================================================
+
+private class WatchlistToastData(val added: Boolean)
+
+private const val ToastDurationMs = 2500L
+
+@Composable
+private fun WatchlistToast(
+    toast: WatchlistToastData?,
+    modifier: Modifier = Modifier
+) {
+    // "toast" stays set after hiding, so the content survives the exit animation.
+    var visible by remember { mutableStateOf(false) }
+
+    LaunchedEffect(toast) {
+        if (toast != null) {
+            visible = true
+            delay(ToastDurationMs)
+            visible = false
+        }
+    }
+
+    AnimatedVisibility(
+        visible = visible,
+        modifier = modifier,
+        enter = slideInVertically(tween(320, easing = EmphasizedDecelerate)) { -it } +
+                fadeIn(tween(220)),
+        exit = slideOutVertically(tween(260)) { -it } + fadeOut(tween(200))
+    ) {
+        if (toast == null) return@AnimatedVisibility
+
+        val shape = RoundedCornerShape(10.dp)
+
+        Row(
+            modifier = Modifier
+                // Room for the shadow, so the enter/exit animation does not clip it.
+                .padding(24.dp)
+                .shadow(12.dp, shape)
+                .background(Color(0xFF232323), shape)
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = if (toast.added) Icons.Default.Check else Icons.Default.Close,
+                contentDescription = null,
+                tint = if (toast.added) AccentGreen else Color.White.copy(alpha = 0.7f),
+                modifier = Modifier.size(22.dp)
+            )
+            Spacer(Modifier.width(12.dp))
+            Text(
+                text = if (toast.added) "Added to My Watchlist" else "Removed from My Watchlist",
+                color = Color.White,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1
+            )
+        }
     }
 }
 
@@ -1113,7 +1404,7 @@ private fun DetailsTabsSection(
             modifier = Modifier
                 .focusGroup()
                 .focusRestorer(),
-            horizontalArrangement = Arrangement.spacedBy(32.dp)
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             tabs.forEachIndexed { index, tab ->
                 DetailsTabButton(
@@ -1182,11 +1473,7 @@ private fun DetailsTabButton(
     val isFocused by interactionSource.collectIsFocusedAsState()
 
     val backgroundColor by animateColorAsState(
-        targetValue = when {
-            isFocused -> Color.White
-            selected -> Color.Black
-            else -> Color.Transparent
-        },
+        targetValue = if (isFocused) Color.White else Color.Transparent,
         animationSpec = tween(FocusAnimMs),
         label = "tabBackground"
     )
@@ -1195,24 +1482,21 @@ private fun DetailsTabButton(
         targetValue = when {
             isFocused -> Color.Black
             selected -> Color.White
-            else -> Color.White.copy(alpha = 0.7f)
+            else -> Color.White.copy(alpha = 0.6f)
         },
         animationSpec = tween(FocusAnimMs),
         label = "tabText"
     )
 
-    val borderColor by animateColorAsState(
-        targetValue = when {
-            isFocused -> Color.White
-            selected -> Color.White
-            else -> Color.White.copy(alpha = 0.25f)
-        },
-        animationSpec = tween(FocusAnimMs),
-        label = "tabBorder"
+    // Red underline marks the selected tab (hidden while the tab itself has focus).
+    val underline = animateFloatAsState(
+        targetValue = if (selected && !isFocused) 1f else 0f,
+        animationSpec = tween(200),
+        label = "tabUnderline"
     )
 
     val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.08f else 1f,
+        targetValue = if (isFocused) 1.06f else 1f,
         animationSpec = tween(180),
         label = "tabScale"
     )
@@ -1229,26 +1513,34 @@ private fun DetailsTabButton(
                     onFocused()
                 }
             }
-            .clip(RoundedCornerShape(50))
+            .clip(RoundedCornerShape(8.dp))
             .background(backgroundColor)
-            .border(
-                width = 2.dp,
-                color = borderColor,
-                shape = RoundedCornerShape(50)
-            )
+            .drawBehind {
+                val p = underline.value
+                if (p > 0.01f) {
+                    val h = 3.dp.toPx()
+                    val w = (size.width - 32.dp.toPx()) * p
+                    drawRoundRect(
+                        color = Color(0xFFE50914),
+                        topLeft = Offset((size.width - w) / 2f, size.height - h),
+                        size = Size(w, h),
+                        cornerRadius = CornerRadius(h / 2f)
+                    )
+                }
+            }
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = onClick
             )
-            .padding(horizontal = 24.dp, vertical = 10.dp),
+            .padding(horizontal = 22.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = text,
             color = textColor,
-            fontSize = 17.sp,
-            fontWeight = FontWeight.Bold
+            fontSize = 18.sp,
+            fontWeight = if (selected || isFocused) FontWeight.Bold else FontWeight.Medium
         )
     }
 }
@@ -1302,6 +1594,10 @@ private fun EpisodesTabContent(
     var lastFocusedEpisodeIndex by remember(episodesState.seasonId) { mutableIntStateOf(0) }
     var shouldFocusFirstEpisodeOnLoad by remember { mutableStateOf(false) }
     var targetFocusEpisodeIndex by remember { mutableStateOf<Int?>(null) }
+    // Keeps LoadMoreRow mounted until focus has been handed off to the target/last episode
+    // card; otherwise removing the focused LoadMoreRow causes DetailsContent's focusRestorer
+    // to jump focus up to the hero Play button (scrolling up and then back down).
+    var keepLoadMoreWhileFocusing by remember(episodesState.seasonId) { mutableStateOf(false) }
 
     val currentSeasonFocusRequester = remember(seasonFocusRequesters, lastFocusedSeasonIndex, selectedSeasonIndex) {
         seasonFocusRequesters.getOrNull(lastFocusedSeasonIndex)
@@ -1337,7 +1633,13 @@ private fun EpisodesTabContent(
         onEpisodeRestored(restoreConfirmed)
     }
 
-    LaunchedEffect(episodesState.episodes, episodesState.isLoadingSeason, episodesState.isLoadingMore) {
+    LaunchedEffect(
+        episodesState.episodes,
+        episodesState.isLoadingSeason,
+        episodesState.isLoadingMore,
+        episodesState.hasMore,
+        targetFocusEpisodeIndex
+    ) {
         if (shouldFocusFirstEpisodeOnLoad && !episodesState.isLoadingSeason && episodesState.episodes.isNotEmpty()) {
             shouldFocusFirstEpisodeOnLoad = false
             episodeFocusRequesters.firstOrNull()?.let { req ->
@@ -1349,16 +1651,28 @@ private fun EpisodesTabContent(
         }
         val targetIndex = targetFocusEpisodeIndex
         if (targetIndex != null && !episodesState.isLoadingMore) {
-            targetFocusEpisodeIndex = null
-            val targetReq = episodeFocusRequesters.getOrNull(targetIndex)
-                ?: episodeFocusRequesters.lastOrNull()
-            if (targetReq != null) {
-                lastFocusedEpisodeIndex = targetIndex.coerceIn(0, episodeFocusRequesters.lastIndex)
-                if (!TvFocusManager.requestFocus(targetReq)) {
-                    delay(50)
-                    TvFocusManager.requestFocus(targetReq)
-                }
+            val resolvedIndex = if (targetIndex in episodeFocusRequesters.indices) {
+                targetIndex
+            } else {
+                episodeFocusRequesters.lastIndex
             }
+            val targetReq = episodeFocusRequesters.getOrNull(resolvedIndex)
+            if (targetReq != null) {
+                lastFocusedEpisodeIndex = resolvedIndex
+                // Move focus directly to the last/new episode while LoadMoreRow is still mounted
+                // so focus never escapes to the hero Play button when LoadMoreRow is removed.
+                if (!requestFocusSafely(targetReq)) {
+                    for (attempt in 0 until 5) {
+                        withFrameNanos { }
+                        if (requestFocusSafely(targetReq)) break
+                        delay(30L * (attempt + 1))
+                    }
+                }
+                // Let the focus change settle for one frame before unmounting LoadMoreRow.
+                withFrameNanos { }
+            }
+            keepLoadMoreWhileFocusing = false
+            targetFocusEpisodeIndex = null
         }
     }
 
@@ -1451,7 +1765,7 @@ private fun EpisodesTabContent(
                         )
                     }
 
-                    if (episodesState.hasMore) {
+                    if (episodesState.hasMore || keepLoadMoreWhileFocusing) {
                         LoadMoreRow(
                             isLoading = episodesState.isLoadingMore,
                             focusRequester = loadMoreFocusRequester,
@@ -1459,6 +1773,7 @@ private fun EpisodesTabContent(
                             downFocusRequester = FocusRequester.Cancel,
                             onClick = {
                                 targetFocusEpisodeIndex = episodesState.episodes.size
+                                keepLoadMoreWhileFocusing = true
                                 onLoadMore()
                             }
                         )
@@ -1611,8 +1926,8 @@ private fun SeasonChip(
     val backgroundColor by animateColorAsState(
         targetValue = when {
             isFocused -> Color.White
-            selected -> AccentGreen
-            else -> Color.White.copy(alpha = 0.10f)
+            selected -> Color.White.copy(alpha = 0.22f)
+            else -> Color.White.copy(alpha = 0.08f)
         },
         animationSpec = tween(FocusAnimMs),
         label = "seasonBackground"
@@ -1620,14 +1935,18 @@ private fun SeasonChip(
     val textColor by animateColorAsState(
         targetValue = when {
             isFocused -> Color.Black
-            selected -> Color.Black
-            else -> Color.White.copy(alpha = 0.85f)
+            selected -> Color.White
+            else -> Color.White.copy(alpha = 0.75f)
         },
         animationSpec = tween(FocusAnimMs),
         label = "seasonText"
     )
     val borderColor by animateColorAsState(
-        targetValue = if (isFocused) Color.White.copy(alpha = 0.8f) else Color.White.copy(alpha = 0.2f),
+        targetValue = when {
+            isFocused -> Color.White.copy(alpha = 0.8f)
+            selected -> Color.White.copy(alpha = 0.6f)
+            else -> Color.White.copy(alpha = 0.2f)
+        },
         animationSpec = tween(FocusAnimMs),
         label = "seasonBorder"
     )
@@ -1652,13 +1971,13 @@ private fun SeasonChip(
             )
             .clip(RoundedCornerShape(24.dp))
             .background(backgroundColor)
-            .border(2.dp, borderColor, RoundedCornerShape(24.dp))
+            .border(1.5.dp, borderColor, RoundedCornerShape(24.dp))
             .padding(horizontal = 18.dp, vertical = 8.dp)
     ) {
         Text(
             text = text,
             color = textColor,
-            fontSize = 14.sp,
+            fontSize = 15.sp,
             fontWeight = FontWeight.SemiBold
         )
     }
@@ -1741,6 +2060,14 @@ private fun EpisodeRow(
                 val p = focusProgress.value
                 drawRect(EpisodeFocusedColor.copy(alpha = p))
                 drawFocusRing(p, 10.dp, 2.dp, Color.White.copy(alpha = 0.22f))
+                // Hairline divider between episodes (fades out while the row is focused).
+                val inset = 20.dp.toPx()
+                drawLine(
+                    color = Color.White.copy(alpha = 0.08f * (1f - p)),
+                    start = Offset(inset, size.height - 0.5f),
+                    end = Offset(size.width - inset, size.height - 0.5f),
+                    strokeWidth = 1.dp.toPx()
+                )
             }
             .padding(horizontal = 20.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -1761,7 +2088,7 @@ private fun EpisodeRow(
         Box(
             modifier = Modifier
                 .size(width = 180.dp, height = 100.dp)
-                .clip(RoundedCornerShape(6.dp))
+                .clip(RoundedCornerShape(8.dp))
                 .background(Color.White.copy(alpha = 0.12f))
         ) {
             AsyncImage(
@@ -1798,6 +2125,31 @@ private fun EpisodeRow(
                     )
                 }
             }
+
+            // Play affordance on focus (alpha/scale read in the draw phase only).
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(40.dp)
+                    .graphicsLayer {
+                        val p = focusProgress.value
+                        alpha = p
+                        val sc = lerp(0.8f, 1f, p)
+                        scaleX = sc
+                        scaleY = sc
+                    }
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .border(1.5.dp, Color.White, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.PlayArrow,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
         }
 
         Spacer(modifier = Modifier.width(20.dp))
@@ -1816,7 +2168,7 @@ private fun EpisodeRow(
                     text = episode.t.orEmpty(),
                     color = Color.White,
                     fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
@@ -1836,8 +2188,8 @@ private fun EpisodeRow(
                         if (idx > 0) {
                             Box(
                                 modifier = Modifier
-                                    .size(5.dp)
-                                    .background(Color(0xFFE50914), shape = CircleShape)
+                                    .size(3.dp)
+                                    .background(Color.White.copy(alpha = 0.45f), shape = CircleShape)
                             )
                         }
                         Text(
@@ -1854,9 +2206,9 @@ private fun EpisodeRow(
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     text = desc,
-                    color = Color.White.copy(alpha = 0.70f),
-                    fontSize = 11.sp,
-                    lineHeight = 18.sp,
+                    color = Color.White.copy(alpha = 0.65f),
+                    fontSize = 13.sp,
+                    lineHeight = 20.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -1869,18 +2221,6 @@ private val POSTER_PLACEHOLDER = Regex("-{3,}")
 
 private fun resolveCardImageUrl(template: String?, id: String): String =
     template?.replace(POSTER_PLACEHOLDER, id).orEmpty()
-
-private const val MoreLikeLandscapeFullCardsCount = 5
-private const val MoreLikePortraitFullCardsCount = 5
-private const val MoreLikeCardPeekFraction = 0.25f
-
-private fun calculateMoreLikeCardWidth(availableWidth: Dp, isPortrait: Boolean): Dp {
-    val fullCardsCount = if (isPortrait) MoreLikePortraitFullCardsCount else MoreLikeLandscapeFullCardsCount
-    val effectiveCount = fullCardsCount + MoreLikeCardPeekFraction
-    val totalSpacing = (CardSpacing * fullCardsCount) + RowStartPadding
-    val computedWidth = (availableWidth - totalSpacing) / effectiveCount
-    return computedWidth.coerceAtLeast(80.dp)
-}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -1913,6 +2253,27 @@ private fun MoreLikeThisTabContent(
 
     val cardFocusRequesters = remember(suggestions) { suggestions.map { FocusRequester() } }
     val rowState = rememberLazyListState()
+
+    // Save the clicked card index across navigation to another title's DetailsScreen,
+    // matching EpisodesTabContent's rememberSaveable focus-restore pattern.
+    var pendingSuggestionRestoreIndex by rememberSaveable(data.main_id) { mutableIntStateOf(-1) }
+    LaunchedEffect(pendingSuggestionRestoreIndex, suggestions) {
+        if (pendingSuggestionRestoreIndex < 0 || suggestions.isEmpty()) return@LaunchedEffect
+        val index = pendingSuggestionRestoreIndex.coerceIn(0, suggestions.lastIndex)
+        val req = cardFocusRequesters.getOrNull(index) ?: return@LaunchedEffect
+        withFrameNanos { }
+        if (rowState.layoutInfo.totalItemsCount > 0 &&
+            rowState.layoutInfo.visibleItemsInfo.none { it.index == index }
+        ) {
+            rowState.scrollToItem(index)
+        }
+        repeat(25) {
+            withFrameNanos { }
+            requestFocusSafely(req)   // no-op if already focused
+            delay(100)
+        }
+        pendingSuggestionRestoreIndex = -1
+    }
     val density = LocalDensity.current
     val screenWidth = LocalConfiguration.current.screenWidthDp.dp
     val fallbackAvailableWidth = screenWidth - 96.dp
@@ -1923,7 +2284,7 @@ private fun MoreLikeThisTabContent(
         } else {
             fallbackAvailableWidth
         }
-        val cardWidth = remember(availableWidth, isPortrait) { calculateMoreLikeCardWidth(availableWidth, isPortrait) }
+        val cardWidth = remember(availableWidth, isPortrait) { calculateCardWidth(availableWidth, isPortrait) }
         val aspectRatioValue = if (isPortrait) PortraitAspectRatio else LandscapeAspectRatio
         val widthPx = remember(cardWidth, density) { with(density) { cardWidth.toPx() }.toInt() }
         val heightPx = remember(widthPx, aspectRatioValue) { (widthPx / aspectRatioValue).toInt() }
@@ -1952,7 +2313,18 @@ private fun MoreLikeThisTabContent(
                         widthPx = widthPx,
                         heightPx = heightPx,
                         focusRequester = cardFocusRequesters.getOrElse(index) { remember { FocusRequester() } },
-                        onClick = { onCardClick(item.id) }
+                        onFocused = {
+                            if (pendingSuggestionRestoreIndex >= 0 &&
+                                index != pendingSuggestionRestoreIndex.coerceIn(0, suggestions.lastIndex)
+                            ) {
+                                // user navigated elsewhere on their own -> stop forcing focus
+                                pendingSuggestionRestoreIndex = -1
+                            }
+                        },
+                        onClick = {
+                            pendingSuggestionRestoreIndex = index
+                            onCardClick(item.id)
+                        }
                     )
                 }
             }
@@ -1970,6 +2342,7 @@ private fun MoreLikeThisCard(
     widthPx: Int = 0,
     heightPx: Int = 0,
     focusRequester: FocusRequester = remember { FocusRequester() },
+    onFocused: () -> Unit = {},
     onClick: () -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -1987,64 +2360,62 @@ private fun MoreLikeThisCard(
         }
     }
 
-    val focusProgress = animateFloatAsState(
-        targetValue = if (isFocused) 1f else 0f,
-        animationSpec = tween(FocusAnimMs),
-        label = "cardFocus"
-    )
-
-    val cardShape = RoundedCornerShape(8.dp)
-
     Box(
         modifier = Modifier
+            .width(cardWidth)
+            .aspectRatio(aspectRatio)
             // Focused card is drawn above its neighbours so the scaled edge + ring are never covered.
             .zIndex(if (isFocused) 1f else 0f)
             .bringIntoViewRequester(bringIntoViewRequester)
-            .focusRequester(focusRequester)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick
-            )
-            .width(cardWidth)
-            .aspectRatio(aspectRatio)
-            .graphicsLayer {
-                val s = lerp(1f, 1.06f, focusProgress.value)
-                scaleX = s
-                scaleY = s
-            }
-            .clip(cardShape)
-            .drawBehind {
-                drawRect(lerpColor(Color(0xFF1A1A1A), Color(0xFF262626), focusProgress.value))
-            }
-            // Ring is drawn AFTER the poster (drawContent first); the old border sat under the image and never showed.
-            .drawWithContent {
-                drawContent()
-                drawFocusRing(focusProgress.value, 8.dp, 2.dp)
-            }
     ) {
-        AsyncImage(
-            model = remember(posterUrl, widthPx, heightPx, imgReferer) {
-                ImageRequest.Builder(context)
-                    .data(posterUrl)
-                    .apply {
-                        if (widthPx > 0 && heightPx > 0) {
-                            size(coil.size.Size(widthPx, heightPx))
-                            precision(coil.size.Precision.INEXACT)
-                            allowRgb565(true)
-                        }
-                        if (!imgReferer.isNullOrBlank()) {
-                            setHeader("Referer", imgReferer)
-                        }
-                        setHeader("X-Requested-With", Constants.X_REQUESTED_WITH)
+        // Same Card styling as HomeMediaCard.
+        androidx.tv.material3.Card(
+            onClick = onClick,
+            modifier = Modifier
+                .fillMaxSize()
+                .focusRequester(focusRequester)
+                .onFocusChanged {
+                    if (it.isFocused) {
+                        onFocused()
                     }
-                    .crossfade(true)
-                    .build()
-            },
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
-        )
+                },
+            shape = androidx.tv.material3.CardDefaults.shape(shape = RowCardShape),
+            colors = androidx.tv.material3.CardDefaults.colors(
+                containerColor = CardContainerColor,
+                focusedContainerColor = CardFocusedContainerColor
+            ),
+            scale = androidx.tv.material3.CardDefaults.scale(focusedScale = CardFocusedScale),
+            border = androidx.tv.material3.CardDefaults.border(
+                focusedBorder = androidx.tv.material3.Border(
+                    border = BorderStroke(width = CardBorderWidth, color = CardBorderColor),
+                    shape = RowCardShape
+                )
+            ),
+            interactionSource = interactionSource,
+        ) {
+            AsyncImage(
+                model = remember(posterUrl, widthPx, heightPx, imgReferer) {
+                    ImageRequest.Builder(context)
+                        .data(posterUrl)
+                        .apply {
+                            if (widthPx > 0 && heightPx > 0) {
+                                size(coil.size.Size(widthPx, heightPx))
+                                precision(coil.size.Precision.INEXACT)
+                                allowRgb565(true)
+                            }
+                            if (!imgReferer.isNullOrBlank()) {
+                                setHeader("Referer", imgReferer)
+                            }
+                            setHeader("X-Requested-With", Constants.X_REQUESTED_WITH)
+                        }
+                        .crossfade(PosterFadeMs)
+                        .build()
+                },
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
     }
 }
 
@@ -2142,18 +2513,19 @@ private fun DetailItemBlock(
             .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
         Text(
-            text = label,
-            color = if (isFocused) Color.White else Color.Gray,
-            fontSize = 20.sp,
+            text = label.uppercase(),
+            color = if (isFocused) Color.White.copy(alpha = 0.9f) else Color.White.copy(alpha = 0.5f),
+            fontSize = 13.sp,
+            letterSpacing = 1.4.sp,
             fontWeight = FontWeight.SemiBold
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
             text = value,
             color = if (isFocused) Color.White else Color.White.copy(alpha = 0.95f),
-            fontSize = 16.sp,
+            fontSize = 18.sp,
             fontWeight = FontWeight.Normal,
-            lineHeight = 26.sp
+            lineHeight = 28.sp
         )
     }
 }

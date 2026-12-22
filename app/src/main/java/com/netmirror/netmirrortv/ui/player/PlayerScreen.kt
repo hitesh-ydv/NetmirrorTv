@@ -2,6 +2,7 @@ package com.netmirror.netmirrortv.ui.player
 
 import android.app.Activity
 import android.content.Context
+import android.os.Looper
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
@@ -44,6 +45,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -55,12 +57,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.Dns
-import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.HighQuality
+import androidx.compose.material.icons.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Subtitles
-import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
@@ -73,6 +75,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -92,6 +96,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -101,6 +106,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -136,6 +142,10 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ForwardingRenderer
+import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.text.TextOutput
+import androidx.media3.exoplayer.text.TextRenderer
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.hls.HlsMediaSource
@@ -152,6 +162,7 @@ import com.netmirror.netmirrortv.utils.Constants
 import com.netmirror.netmirrortv.utils.PlaybackProgressStore
 import com.netmirror.netmirrortv.utils.PlayerPreferences
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import android.graphics.RenderEffect
 import android.graphics.Shader
 import androidx.compose.ui.zIndex
@@ -178,6 +189,73 @@ private object PlayerCacheManager {
                 }
             }
         }
+    }
+}
+
+/**
+ * Subtitle timing shift karne wala renderer.
+ * delayMs > 0 -> subtitle utni der LATE dikhega (subtitle audio se pehle aa raha tha)
+ * delayMs < 0 -> subtitle utni der PEHLE dikhega (subtitle audio ke baad aa raha tha)
+ * Render thread par sirf ek Long subtraction hota hai, koi allocation/seek/rebuffer nahi.
+ */
+@OptIn(UnstableApi::class)
+private class SubtitleOffsetRenderer(renderer: Renderer) : ForwardingRenderer(renderer) {
+
+    @Volatile
+    private var delayUs: Long = 0L
+
+    var delayMs: Long = 0L
+        set(value) {
+            field = value
+            delayUs = value * 1_000L
+        }
+
+    override fun render(positionUs: Long, elapsedRealtimeUs: Long) {
+        super.render(positionUs - delayUs, elapsedRealtimeUs)
+    }
+
+    override fun getDurationToProgressUs(positionUs: Long, elapsedRealtimeUs: Long): Long {
+        return super.getDurationToProgressUs(positionUs - delayUs, elapsedRealtimeUs)
+    }
+}
+
+/**
+ * Current subtitle delay aur active renderer ka reference rakhta hai.
+ * Server change par naya player/renderer banta hai, to delay wahi se carry ho jata hai.
+ */
+@OptIn(UnstableApi::class)
+private class SubtitleTimingHolder {
+    @Volatile
+    var delayMs: Long = 0L
+        private set
+
+    @Volatile
+    var renderer: SubtitleOffsetRenderer? = null
+
+    fun setDelayMs(value: Long) {
+        delayMs = value
+        renderer?.delayMs = value
+    }
+}
+
+@OptIn(UnstableApi::class)
+private class SubtitleOffsetRenderersFactory(
+    context: Context,
+    private val subtitleTimingHolder: SubtitleTimingHolder
+) : DefaultRenderersFactory(context) {
+
+    override fun buildTextRenderers(
+        context: Context,
+        output: TextOutput,
+        outputLooper: Looper,
+        extensionRendererMode: Int,
+        out: ArrayList<Renderer>
+    ) {
+        val renderer = SubtitleOffsetRenderer(TextRenderer(output, outputLooper)).apply {
+            delayMs = subtitleTimingHolder.delayMs
+        }
+        subtitleTimingHolder.renderer = renderer
+        out.add(renderer)
     }
 }
 
@@ -475,6 +553,13 @@ private fun PlayerContent(
     val minBufferMs = remember { PlayerPreferences.getMinBufferMs(context) }
     val bufferConfig = remember(minBufferMs) { PlayerPreferences.getBufferConfig(minBufferMs) }
 
+    // Subtitle timing state holder (nayi movie/episode par reset, server change par carry)
+    val subtitleTimingHolder = remember {
+        SubtitleTimingHolder().apply {
+            setDelayMs(PlayerPreferences.getPreferredSubtitleDelay(context))
+        }
+    }
+
     val exoPlayer = remember(streamUrl, referer) {
         val userToken = TokenStore.getUserToken(context).orEmpty()
 
@@ -512,7 +597,7 @@ private fun PlayerContent(
             .setPrioritizeTimeOverSizeThresholds(minBufferMs > 30_000L)
             .build()
 
-        val renderersFactory = DefaultRenderersFactory(context).apply {
+        val renderersFactory = SubtitleOffsetRenderersFactory(context, subtitleTimingHolder).apply {
             setEnableDecoderFallback(true)
             setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
             setAllowedVideoJoiningTimeMs(5000)
@@ -595,6 +680,7 @@ private fun PlayerContent(
     var selectedSubtitleBgColorName by remember { mutableStateOf(initialSubBgColorName) }
     var selectedSubtitleBgOpacity by remember { mutableStateOf(initialSubBgOpacity) }
     var selectedSubtitleBottomSpacing by remember { mutableStateOf(initialSubSpacing) }
+    var selectedSubtitleDelayMs by remember { mutableLongStateOf(subtitleTimingHolder.delayMs) }
 
     // Exit Toast Dialog State
     var showExitToast by remember { mutableStateOf(false) }
@@ -624,6 +710,8 @@ private fun PlayerContent(
     var seekHoldStartTime by remember { mutableLongStateOf(0L) }
     var lastSeekDirection by remember { mutableStateOf(0) } // -1 for Left, 1 for Right
     var seekEventTrigger by remember { mutableLongStateOf(0L) }
+    // True only while a seek key is physically held down (used by the animation).
+    var isSeekKeyHeld by remember { mutableStateOf(false) }
     // Changes only when a fresh seek session starts (not on every repeated key press).
     var seekAnimationSessionId by remember { mutableIntStateOf(0) }
     var lastSeekWasPreloaded by remember { mutableStateOf(false) }
@@ -1130,6 +1218,7 @@ private fun PlayerContent(
                                 isFastSeeking = true
                                 showSeekOverlay = true
                                 seekEventTrigger = now
+                                isSeekKeyHeld = event.nativeKeyEvent.repeatCount > 0
                                 fastSeekTargetPos = newTarget
                                 fastSeekAccumulator -= step
                                 return@onPreviewKeyEvent true
@@ -1170,6 +1259,7 @@ private fun PlayerContent(
                                 isFastSeeking = true
                                 showSeekOverlay = true
                                 seekEventTrigger = now
+                                isSeekKeyHeld = event.nativeKeyEvent.repeatCount > 0
                                 fastSeekTargetPos = newTarget
                                 fastSeekAccumulator += step
                                 return@onPreviewKeyEvent true
@@ -1177,6 +1267,7 @@ private fun PlayerContent(
                         }
                     }
                 } else if (event.type == KeyEventType.KeyUp) {
+                    isSeekKeyHeld = false
                     if ((event.key == Key.DirectionLeft || event.key == Key.DirectionRight ||
                                 event.key == Key.MediaRewind || event.key == Key.MediaFastForward ||
                                 event.key == Key.MediaStepBackward || event.key == Key.MediaStepForward) && isFastSeeking) {
@@ -1420,6 +1511,7 @@ private fun PlayerContent(
             visible = isBackwardVisible,
             seekDelta = fastSeekAccumulator,
             sessionId = seekAnimationSessionId,
+            isKeyHeld = isSeekKeyHeld,
             isForward = false,
             modifier = Modifier.align(Alignment.CenterStart)
         )
@@ -1428,6 +1520,7 @@ private fun PlayerContent(
             visible = isForwardVisible,
             seekDelta = fastSeekAccumulator,
             sessionId = seekAnimationSessionId,
+            isKeyHeld = isSeekKeyHeld,
             isForward = true,
             modifier = Modifier.align(Alignment.CenterEnd)
         )
@@ -1706,7 +1799,10 @@ private fun PlayerContent(
                 // LazyRow in Menu Content for all tabs
                 CompositionLocalProvider(LocalBringIntoViewSpec provides CenterBringIntoViewSpec) {
                     Box(
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(92.dp),              // sabhi tabs ke liye same height
+                        contentAlignment = Alignment.TopStart
                     ) {
                         when (activeMenuTab) {
                             MenuTab.AUDIO -> {
@@ -1915,6 +2011,7 @@ private fun PlayerContent(
                                     selectedBgOpacity = selectedSubtitleBgOpacity,
                                     selectedSizeSp = selectedSubtitleFontSize,
                                     selectedSpacing = selectedSubtitleBottomSpacing,
+                                    selectedDelayMs = selectedSubtitleDelayMs,
                                     firstOptionFocusRequester = contentFirstOptionFocusRequester,
                                     onFocusGained = { activeFocusArea = PlayerFocusArea.MENU_CONTENT },
                                     onColorChanged = { name ->
@@ -1936,10 +2033,14 @@ private fun PlayerContent(
                                     onSpacingChanged = { spacing ->
                                         selectedSubtitleBottomSpacing = spacing
                                         PlayerPreferences.savePreferredSubtitleSpacing(context, spacing)
+                                    },
+                                    onDelayChanged = { delayMs ->
+                                        selectedSubtitleDelayMs = delayMs
+                                        subtitleTimingHolder.setDelayMs(delayMs)
+                                        PlayerPreferences.savePreferredSubtitleDelay(context, delayMs)
                                     }
                                 )
                             }
-
 
                         }
                     }
@@ -2094,7 +2195,7 @@ private fun MenuTabPill(
             color = textColor,
             fontSize = 15.sp,
             fontFamily = NetflixSansFontFamily,
-            fontWeight = FontWeight.Normal,
+            fontWeight = FontWeight.Medium,
         )
         if (!badge.isNullOrBlank()) {
             Spacer(Modifier.width(8.dp))
@@ -2692,122 +2793,284 @@ private fun SeekFeedbackCard(
     visible: Boolean,
     seekDelta: Long,
     sessionId: Int,
+    isKeyHeld: Boolean,
     isForward: Boolean,
     modifier: Modifier = Modifier
 ) {
-    // Only the duration text scales. Card and icon never scale, so dimensions stay stable.
+
     val textScale = remember { Animatable(1f) }
 
     LaunchedEffect(sessionId) {
         if (sessionId > 0) {
-            textScale.snapTo(0.86f)
+            textScale.snapTo(0.96f)
             textScale.animateTo(
-                targetValue = 1.10f,
+                targetValue = 1.04f,
                 animationSpec = spring(
-                    dampingRatio = 0.62f,
-                    stiffness = 600f
+                    dampingRatio = 0.70f,
+                    stiffness = 700f
                 )
             )
             textScale.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 110)
+                animationSpec = tween(durationMillis = 100)
             )
         }
     }
 
-    val cardShape = if (isForward) {
-        RoundedCornerShape(
-            topStart = 12.dp,
-            bottomStart = 12.dp,
-            topEnd = 0.dp,
-            bottomEnd = 0.dp
-        )
-    } else {
-        RoundedCornerShape(
-            topStart = 0.dp,
-            bottomStart = 0.dp,
-            topEnd = 12.dp,
-            bottomEnd = 12.dp
-        )
+    // Stream animation only while the key is held. Taps, however quick,
+    // keep the single chevron.
+    var fastSeeking by remember { mutableStateOf(false) }
+
+    LaunchedEffect(seekDelta, visible, isKeyHeld) {
+        fastSeeking = visible && isKeyHeld
+        if (fastSeeking) {
+            // Safety for a missed KeyUp: stops once repeat ticks stop.
+            delay(600)
+            fastSeeking = false
+        }
     }
+
+    // Every tap sends a fresh chevron sliding in over the center one.
+    // Replaying the same incoming layer each tap keeps it identical and
+    // reliable no matter how many taps pile up.
+    val incoming = remember { Animatable(1f) }
+    LaunchedEffect(seekDelta, visible) {
+        if (visible) {
+            // A new tap restarts from behind. During fast seek, just finish
+            // the running slide so it never freezes half way.
+            if (!fastSeeking) incoming.snapTo(0f)
+            incoming.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing)
+            )
+        }
+    }
+
+    // Crossfade between stack mode and stream mode, never a hard switch.
+    val fastBlend by animateFloatAsState(
+        targetValue = if (fastSeeking) 1f else 0f,
+        animationSpec = tween(
+            durationMillis = if (fastSeeking) 160 else 220,
+            easing = FastOutSlowInEasing
+        ),
+        label = "seekFastBlend"
+    )
+
+    // Fast stream clock: runs while fast seeking and until the crossfade
+    // has fully faded out, then does zero frame work.
+    val flow = remember { Animatable(0f) }
+    val streaming by remember { derivedStateOf { fastSeeking || fastBlend > 0f } }
+    LaunchedEffect(streaming) {
+        if (streaming) {
+            // Always loop the full 0..1 range, not from where it last stopped.
+            flow.snapTo(0f)
+            flow.animateTo(
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 560, easing = LinearEasing),
+                    repeatMode = RepeatMode.Restart
+                )
+            )
+        }
+    }
+
+    // Keep the last value on screen while the card animates out.
+    val lastShownDelta = remember { LongArray(1) }
+    if (visible) lastShownDelta[0] = seekDelta
 
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(tween(160)) + slideInHorizontally(
-            initialOffsetX = { if (isForward) it / 3 else -it / 3 },
-            animationSpec = tween(200)
-        ),
-        exit = fadeOut(tween(150)) + slideOutHorizontally(
-            targetOffsetX = { if (isForward) it / 3 else -it / 3 },
-            animationSpec = tween(180)
-        ),
+        enter = fadeIn(tween(140, easing = FastOutSlowInEasing)) +
+                scaleIn(
+                    initialScale = 0.94f,
+                    animationSpec = tween(170, easing = FastOutSlowInEasing)
+                ) +
+                slideInHorizontally(
+                    initialOffsetX = { if (isForward) 24 else -24 },
+                    animationSpec = tween(170, easing = FastOutSlowInEasing)
+                ),
+        exit = fadeOut(tween(130, easing = FastOutSlowInEasing)) +
+                scaleOut(
+                    targetScale = 0.96f,
+                    animationSpec = tween(130, easing = FastOutSlowInEasing)
+                ) +
+                slideOutHorizontally(
+                    targetOffsetX = { if (isForward) 24 else -24 },
+                    animationSpec = tween(130, easing = FastOutSlowInEasing)
+                ),
         modifier = modifier
     ) {
+        // Inset from the screen edge so the badge floats over the video
+        // instead of sticking to the bezel.
         Box(
-            modifier = Modifier
-                .width(88.dp)
-                .height(64.dp)
-                .shadow(
-                    elevation = 14.dp,
-                    shape = cardShape,
-                    ambientColor = Color.Black.copy(alpha = 0.45f),
-                    spotColor = Color.Black.copy(alpha = 0.65f)
-                )
-                .clip(cardShape)
-                .background(Color(0xF20A0A0A))
-                .border(
-                    width = 1.dp,
-                    color = Color.White.copy(alpha = 0.12f),
-                    shape = cardShape
-                )
-                .padding(horizontal = 4.dp, vertical = 4.dp),
-            contentAlignment = Alignment.Center
+            modifier = Modifier.padding(
+                start = if (isForward) 0.dp else 56.dp,
+                end = if (isForward) 56.dp else 0.dp
+            )
         ) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+            // Fixed-size invisible box: nothing shifts while delta climbs.
+            Box(
+                modifier = Modifier
+                    .width(144.dp)
+                    .height(80.dp),
+                contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = if (isForward) Icons.Default.FastForward else Icons.Default.FastRewind,
-                    contentDescription = if (isForward) "Fast Forward" else "Rewind",
-                    tint = Color(0xFFE50914),
-                    modifier = Modifier.size(16.dp)
-                )
-
-                // Fixed text slot prevents card/content movement when digits change.
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(18.dp),
-                    contentAlignment = Alignment.Center
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
+                    // Chevron stack/stream in a fixed slot. All animation
+                    // is alpha/translation/scale inside graphicsLayer
+                    // (draw phase), so it never recomposes or moves
+                    // layout -- smooth and reliable on any TV.
+                    Box(
+                        modifier = Modifier
+                            .width(76.dp)
+                            .height(38.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        SeekChevrons(
+                            isForward = isForward,
+                            incoming = { incoming.value },
+                            flowPhase = { flow.value },
+                            fastBlend = { fastBlend }
+                        )
+                    }
+
                     Text(
-                        text = formatSeekDelta(seekDelta),
+                        text = formatSeekDelta(lastShownDelta[0]),
+                        // Tabular figures keep digits still; the soft shadow
+                        // keeps white text readable over bright scenes.
+                        style = TextStyle(
+                            fontFeatureSettings = "tnum",
+                            shadow = Shadow(
+                                color = Color.Black.copy(alpha = 0.85f),
+                                offset = Offset(0f, 2f),
+                                blurRadius = 8f
+                            )
+                        ),
                         color = Color.White,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = (-0.3).sp,
+                        fontSize = 17.sp,
+                        fontFamily = NetflixSansFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.2.sp,
                         textAlign = TextAlign.Center,
                         maxLines = 1,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .graphicsLayer {
-                                scaleX = textScale.value
-                                scaleY = textScale.value
-                            }
+                        softWrap = false,
+                        modifier = Modifier.graphicsLayer {
+                            scaleX = textScale.value
+                            scaleY = textScale.value
+                        }
                     )
                 }
-
-                Box(
-                    modifier = Modifier
-                        .width(24.dp)
-                        .height(2.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFFE50914))
-                )
             }
         }
+    }
+}
+
+// Seek badge chevrons: one STATIC chevron at the center that never
+// animates, plus incoming chevrons that slide in from behind (left for
+// forward, right for backward) and land exactly on top of it.
+//  - Tap mode: layer A is the fresh chevron each tap sends in.
+//  - Stream mode (fast hold seek): layers A and B take turns arriving,
+//    so chevrons keep merging into the center one continuously.
+// fastBlend crossfades layer A between the modes and fades layer B in,
+// so switching never jumps. An incoming chevron is identical to the
+// center one, so the moment it lands (or resets behind, invisible) there
+// is no visual pop. All animation is read inside graphicsLayer (draw
+// phase): no recomposition, no layout work -- efficient on any TV.
+@Composable
+private fun SeekChevrons(
+    isForward: Boolean,
+    incoming: () -> Float,
+    flowPhase: () -> Float,
+    fastBlend: () -> Float
+) {
+    val direction = if (isForward) 1f else -1f
+    val icon = if (isForward) {
+        Icons.Default.KeyboardArrowRight
+    } else {
+        Icons.Default.KeyboardArrowLeft
+    }
+
+    // Static center chevron: shadow + main, no animation at all.
+    Icon(
+        imageVector = icon,
+        contentDescription = null,
+        tint = Color.Black.copy(alpha = 0.55f),
+        modifier = Modifier
+            .offset(y = 2.dp)
+            .size(38.dp)
+    )
+    Icon(
+        imageVector = icon,
+        contentDescription = if (isForward) "Fast Forward" else "Rewind",
+        tint = Color.White,
+        modifier = Modifier.size(38.dp)
+    )
+
+    // Incoming chevrons sliding over the center one.
+    for (layer in 0..1) {
+        // Drop shadow copy just below the incoming chevron.
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = Color.Black.copy(alpha = 0.55f),
+            modifier = Modifier
+                .offset(y = 2.dp)
+                .size(38.dp)
+                .graphicsLayer {
+                    // Single icon: apply alpha directly, no offscreen buffer.
+                    compositingStrategy = CompositingStrategy.ModulateAlpha
+                    val blend = fastBlend()
+                    // Stream: arrive from behind, ease out into the center.
+                    val phase = ((flowPhase() + layer * 0.5f) % 1f + 1f) % 1f
+                    val eased = 1f - (1f - phase) * (1f - phase)
+                    val streamX = -direction * (1f - eased) * 38f
+                    val streamAlpha = (phase / 0.35f).coerceAtMost(1f)
+                    // Tap: layer A slides in per tap; layer B stays hidden.
+                    val tap = incoming()
+                    val tapX = -direction * (1f - tap) * 34f
+                    val tapAlpha = if (layer == 0) {
+                        (tap * 1.6f).coerceAtMost(1f)
+                    } else {
+                        0f
+                    }
+                    translationX = (tapX * (1f - blend) + streamX * blend).dp.toPx()
+                    alpha = tapAlpha * (1f - blend) + streamAlpha * blend
+                    val s = (0.90f + 0.10f * tap) * (1f - blend) + blend
+                    scaleX = s
+                    scaleY = s
+                }
+        )
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = Color.White,
+            modifier = Modifier
+                .size(38.dp)
+                .graphicsLayer {
+                    // Single icon: apply alpha directly, no offscreen buffer.
+                    compositingStrategy = CompositingStrategy.ModulateAlpha
+                    val blend = fastBlend()
+                    val phase = ((flowPhase() + layer * 0.5f) % 1f + 1f) % 1f
+                    val eased = 1f - (1f - phase) * (1f - phase)
+                    val streamX = -direction * (1f - eased) * 38f
+                    val streamAlpha = (phase / 0.35f).coerceAtMost(1f)
+                    val tap = incoming()
+                    val tapX = -direction * (1f - tap) * 34f
+                    val tapAlpha = if (layer == 0) {
+                        (tap * 1.6f).coerceAtMost(1f)
+                    } else {
+                        0f
+                    }
+                    translationX = (tapX * (1f - blend) + streamX * blend).dp.toPx()
+                    alpha = tapAlpha * (1f - blend) + streamAlpha * blend
+                    val s = (0.90f + 0.10f * tap) * (1f - blend) + blend
+                    scaleX = s
+                    scaleY = s
+                }
+        )
     }
 }
 
@@ -2817,9 +3080,13 @@ private fun formatSeekDelta(millis: Long): String {
     val hours = absSeconds / 3600
     val minutes = (absSeconds % 3600) / 60
     val seconds = absSeconds % 60
+    // Sub-units are zero-padded so the text length never changes while
+    // seeking ("+2m 00s" -> "+2m 10s", not "+2m 0s" -> "+2m 10s").
+    // Fixed-length text + tabular figures = digits update in place,
+    // the way professional OTT seek badges behave.
     return when {
-        hours > 0 -> "$sign${hours}h ${minutes}m ${seconds}s"
-        minutes > 0 -> "$sign${minutes}m ${seconds}s"
+        hours > 0 -> "$sign${hours}h ${minutes.toString().padStart(2, '0')}m ${seconds.toString().padStart(2, '0')}s"
+        minutes > 0 -> "$sign${minutes}m ${seconds.toString().padStart(2, '0')}s"
         else -> "$sign${seconds}s"
     }
 }
@@ -2859,13 +3126,15 @@ private fun SubtitleSettingsContent(
     selectedBgOpacity: Float,
     selectedSizeSp: Float,
     selectedSpacing: Float,
+    selectedDelayMs: Long,
     firstOptionFocusRequester: FocusRequester,
     onFocusGained: () -> Unit,
     onColorChanged: (String) -> Unit,
     onBgColorChanged: (String) -> Unit,
     onBgOpacityChanged: (Float) -> Unit,
     onSizeChanged: (Float) -> Unit,
-    onSpacingChanged: (Float) -> Unit
+    onSpacingChanged: (Float) -> Unit,
+    onDelayChanged: (Long) -> Unit
 ) {
     data class SubtitleColorItem(val name: String, val color: Color)
     val colorItems = remember {
@@ -2923,12 +3192,12 @@ private fun SubtitleSettingsContent(
 
     Column(modifier = Modifier.fillMaxWidth()) {
         Text(
-            text = "Subtitle Style & Appearance",
+            text = "Subtitle Style & Timing",
             color = Color.White,
             fontSize = 16.sp,
             fontFamily = NetflixSansFontFamily,
             fontWeight = FontWeight.Normal,
-            modifier = Modifier.padding(bottom = 11.dp)
+            modifier = Modifier.padding(bottom = 10.dp)
         )
 
         CompositionLocalProvider(LocalBringIntoViewSpec provides CenterBringIntoViewSpec) {
@@ -2938,6 +3207,68 @@ private fun SubtitleSettingsContent(
 //                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
+                // Section 6: Subtitle Timing
+                item {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.White.copy(alpha = 0.06f))
+                            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = "Timing:",
+                            color = Color.White.copy(alpha = 0.7f),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(end = 4.dp)
+                        )
+                        SubtitleSmallOptionPill(
+                            label = "-0.5s",
+                            isSelected = false,
+                            onFocusGained = onFocusGained,
+                            focusRequester = firstOptionFocusRequester,
+                            isFirst = true,
+                            onClick = {
+                                onDelayChanged((selectedDelayMs - 500L).coerceAtLeast(-10_000L))
+                            }
+                        )
+                        Text(
+                            text = when {
+                                selectedDelayMs == 0L -> "0.0s"
+                                selectedDelayMs > 0L -> String.format(
+                                    Locale.US, "+%.1fs", selectedDelayMs / 1000f
+                                )
+                                else -> String.format(
+                                    Locale.US, "%.1fs", selectedDelayMs / 1000f
+                                )
+                            },
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.widthIn(min = 44.dp)
+                        )
+                        SubtitleSmallOptionPill(
+                            label = "+0.5s",
+                            isSelected = false,
+                            onFocusGained = onFocusGained,
+                            onClick = {
+                                onDelayChanged((selectedDelayMs + 500L).coerceAtMost(10_000L))
+                            }
+                        )
+                        SubtitleSmallOptionPill(
+                            label = "Reset",
+                            isSelected = selectedDelayMs == 0L,
+                            isLast = false,
+                            onFocusGained = onFocusGained,
+                            onClick = { onDelayChanged(0L) }
+                        )
+                    }
+                }
+
                 // Section 1: Color (Text Color)
                 item {
                     Row(
@@ -2961,8 +3292,6 @@ private fun SubtitleSettingsContent(
                                 name = item.name,
                                 color = item.color,
                                 isSelected = selectedColorName.equals(item.name, ignoreCase = true),
-                                focusRequester = if (index == 0) firstOptionFocusRequester else null,
-                                isFirst = index == 0,
                                 onFocusGained = onFocusGained,
                                 onSelect = { onColorChanged(item.name) }
                             )
@@ -3080,13 +3409,14 @@ private fun SubtitleSettingsContent(
                             SubtitleSmallOptionPill(
                                 label = item.label,
                                 isSelected = kotlin.math.abs(selectedSpacing - item.spacing) < 0.5f,
-                                isLast = index == spacingItems.size - 1,
                                 onFocusGained = onFocusGained,
+                                isLast = index == spacingItems.lastIndex,
                                 onClick = { onSpacingChanged(item.spacing) }
                             )
                         }
                     }
                 }
+
             }
         }
     }

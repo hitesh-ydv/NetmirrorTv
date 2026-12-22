@@ -210,7 +210,17 @@ fun HomeCarousel(
                 modifier = Modifier
                     .fillMaxWidth()
                     .then(modifier)
-                    .focusRequester(TvFocusManager.carousel)
+                    // During the wrap transition two carousels are composed;
+                    // only the current one may own the shared requester, or
+                    // requestFocus can land on the exiting copy that is about
+                    // to be disposed and focus is lost to the drawer.
+                    .then(
+                        if (transitionKey == wrapTransitionKey) {
+                            Modifier.focusRequester(TvFocusManager.carousel)
+                        } else {
+                            Modifier
+                        }
+                    )
                     .onFocusChanged {
                         isCarouselFocused = it.isFocused || it.hasFocus
                         if (it.isFocused || it.hasFocus) {
@@ -233,7 +243,13 @@ fun HomeCarousel(
                             }
                             event.type == KeyEventType.KeyDown &&
                                     event.key == Key.DirectionLeft -> {
-                                TvFocusManager.moveFocusToDrawer()
+                                TvFocusManager.requestDrawerFocus()
+                                true
+                            }
+                            event.type == KeyEventType.KeyDown &&
+                                    event.key == Key.DirectionUp -> {
+                                // Top edge: consume so focus search cannot
+                                // jump into the drawer.
                                 true
                             }
                             event.type == KeyEventType.KeyDown &&
@@ -318,12 +334,12 @@ fun HomeCarousel(
                             isBackdropLoaded = state is AsyncImagePainter.State.Success
                         },
                         modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {
-                                scaleX = zoom.value
-                                scaleY = zoom.value
-                                transformOrigin = TransformOrigin(0.75f, 0.4f)
-                            },
+                            .fillMaxSize(),
+//                            .graphicsLayer {
+//                                scaleX = zoom.value
+//                                scaleY = zoom.value
+//                                transformOrigin = TransformOrigin(0.75f, 0.4f)
+//                            },
                         contentScale = ContentScale.Crop,
                     )
 
@@ -350,7 +366,9 @@ private const val RestoreWindowMs = 2500L
 private const val RestoreStepMs = 100L
 
 // --- Visual tuning knobs -----------------------------------------------------------------
-private const val EnableKenBurns = true          // set false on weak TV boxes to skip the slow zoom
+// Zoom graphicsLayer below is commented out, so the Animatable was ticking every
+// frame for 14s with its value never read. Keep false until the layer is re-enabled.
+private const val EnableKenBurns = false
 private const val KenBurnsDurationMs = 14_000
 private val HeroSidePadding = 8.dp
 private val HeroBottomPadding = 20.dp
@@ -401,7 +419,9 @@ private fun BoxScope.HeroInfo(
     ) { index ->
         val item = slider[index.coerceIn(0, slider.lastIndex)]
 
-        Column(modifier = Modifier.widthIn(max = 700.dp)) {
+        Column(
+            modifier = Modifier.widthIn(max = 700.dp)
+        ) {
             StaggeredReveal(delayMillis = 60) {
                 AsyncImage(
                     model = remember(item.namelogo, imgReferer) {

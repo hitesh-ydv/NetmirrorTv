@@ -46,11 +46,9 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.State
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
-import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -96,24 +94,9 @@ import androidx.tv.material3.Text
 import coil.compose.AsyncImage
 import coil.compose.AsyncImagePainter
 import com.netmirror.netmirrortv.utils.TvFocusManager
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 import com.netmirror.netmirrortv.ui.theme.NetflixSansFontFamily
-
-private fun moveFocusToActiveContent(
-    coroutineScope: CoroutineScope,
-    waitForNextFrame: Boolean = false,
-) {
-    if (!waitForNextFrame && TvFocusManager.moveFocusToContent()) return
-    coroutineScope.launch {
-        if (waitForNextFrame) withFrameNanos { }
-        repeat(15) { attempt ->
-            if (TvFocusManager.moveFocusToContent()) return@launch
-            delay(5L * (attempt + 1))
-        }
-    }
-}
 
 /**
  * Data model for a single drawer destination.
@@ -191,7 +174,7 @@ fun AppModalNavigationDrawer(
         }
     }
 
-    val selectedItemIndex = if (isHsOtt && (selectedIndex == 1 || selectedIndex == 2)) 0 else selectedIndex.coerceIn(appNavDrawerItems.indices)
+    val selectedItemIndex = if (isHsOtt && (selectedIndex == 2 || selectedIndex == 3)) 0 else selectedIndex.coerceIn(appNavDrawerItems.indices)
     val focusRequesters = remember {
         appNavDrawerItems.map { FocusRequester() }
     }
@@ -216,7 +199,55 @@ fun AppModalNavigationDrawer(
         label = "drawerExpandProgress"
     )
 
-    val coroutineScope = rememberCoroutineScope()
+    // ---- Verified drawer <-> content focus transfer engine ----
+    // requestFocus() not throwing does not prove focus moved (cancelled focus
+    // changes are silent, stale requesters of disposed cards throw, row
+    // callbacks may only schedule an async focus). So a transfer is only done
+    // when the probe flags say focus really landed on the other side. The
+    // content loop retries long enough to cover a slow Home page load; the
+    // user cancels it any time by pressing Up/Down inside the drawer.
+    val contentFocusRequest = TvFocusManager.contentFocusRequest
+    LaunchedEffect(contentFocusRequest) {
+        if (contentFocusRequest == 0) return@LaunchedEffect
+        val cancelToken = TvFocusManager.contentFocusCancelRequest
+        val drawerToken = TvFocusManager.drawerFocusRequest
+        // Let a just-started navigation dispose the old screen first, so a
+        // still-focused old card is not mistaken for a completed transfer.
+        withFrameNanos { }
+        var attempt = 0
+        while (!TvFocusManager.isContentFocused &&
+            TvFocusManager.contentFocusCancelRequest == cancelToken &&
+            // A Left press back to the drawer supersedes this transfer.
+            TvFocusManager.drawerFocusRequest == drawerToken &&
+            !TvFocusManager.isUpdateDialogOpen
+        ) {
+            TvFocusManager.moveFocusToContent()
+            // Fast retries while the screen composes, slower while it loads.
+            delay(
+                when {
+                    attempt < 10 -> 30L
+                    attempt < 20 -> 60L
+                    attempt < 40 -> 150L
+                    else -> return@LaunchedEffect
+                }
+            )
+            attempt++
+        }
+    }
+
+    val drawerFocusRequest = TvFocusManager.drawerFocusRequest
+    LaunchedEffect(drawerFocusRequest) {
+        if (drawerFocusRequest == 0) return@LaunchedEffect
+        val contentToken = TvFocusManager.contentFocusRequest
+        repeat(12) {
+            if (TvFocusManager.isDrawerFocused) return@LaunchedEffect
+            // A Right press back to content supersedes this transfer.
+            if (TvFocusManager.contentFocusRequest != contentToken) return@LaunchedEffect
+            TvFocusManager.moveFocusToDrawer()
+            withFrameNanos { }
+            delay(30L)
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -290,10 +321,10 @@ fun AppModalNavigationDrawer(
                         selected = selectedItemIndex == originalIndex,
                         expandProgress = expandProgress,
                         onClick = {
-                            drawerHasFocus = false
-                            TvFocusManager.isDrawerFocused = false
+                            // onItemSelected asks for the verified transfer to
+                            // content; the drawer collapses when focus really
+                            // leaves it, not before.
                             onItemSelected(originalIndex)
-                            moveFocusToActiveContent(coroutineScope, waitForNextFrame = true)
                         },
                         modifier = Modifier
                             .fillMaxWidth()
@@ -304,11 +335,23 @@ fun AppModalNavigationDrawer(
                                 }
                             }
                             .onPreviewKeyEvent { event ->
-                                if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionRight) {
-                                    moveFocusToActiveContent(coroutineScope)
-                                    true
-                                } else {
+                                if (event.type != KeyEventType.KeyDown) {
                                     false
+                                } else when (event.key) {
+                                    Key.DirectionRight -> {
+                                        TvFocusManager.requestContentFocus()
+                                        true
+                                    }
+                                    Key.DirectionUp, Key.DirectionDown -> {
+                                        // Navigating inside the drawer cancels a
+                                        // pending transfer to content.
+                                        TvFocusManager.cancelContentFocus()
+                                        // First visible item: consume Up so focus
+                                        // search cannot jump into the content.
+                                        event.key == Key.DirectionUp &&
+                                                item == visibleDrawerItems.firstOrNull()
+                                    }
+                                    else -> false
                                 }
                             }
                             .padding(vertical = 6.dp),
@@ -330,7 +373,7 @@ fun AppModalNavigationDrawer(
         }
 
         BackHandler(enabled = drawerHasFocus && !isAccountDialogOpen && !TvFocusManager.isUpdateDialogOpen) {
-            moveFocusToActiveContent(coroutineScope)
+            TvFocusManager.requestContentFocus()
         }
 
     }
@@ -382,7 +425,6 @@ private fun DrawerAccountLogo(
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val accountRequester = remember { FocusRequester() }
-    val coroutineScope = rememberCoroutineScope()
 
     LaunchedEffect(accountRequester) {
         TvFocusManager.accountDrawerRequester = accountRequester
@@ -467,8 +509,18 @@ private fun DrawerAccountLogo(
                     if (event.type == KeyEventType.KeyDown) {
                         when (event.key) {
                             Key.DirectionRight -> {
-                                moveFocusToActiveContent(coroutineScope)
+                                TvFocusManager.requestContentFocus()
                                 true
+                            }
+                            Key.DirectionDown -> {
+                                // Bottom edge of the drawer: consume so focus
+                                // search cannot jump into the content.
+                                TvFocusManager.cancelContentFocus()
+                                true
+                            }
+                            Key.DirectionUp -> {
+                                TvFocusManager.cancelContentFocus()
+                                false
                             }
                             Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
                                 onClick()

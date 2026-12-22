@@ -2,33 +2,30 @@ package com.netmirror.netmirrortv.ui.home
 
 import android.util.Log
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.BringIntoViewSpec
-import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import android.os.SystemClock
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.key
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -37,6 +34,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.State
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.withFrameNanos
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -55,11 +53,14 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Border
@@ -84,7 +85,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
@@ -97,15 +97,15 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.foundation.relocation.BringIntoViewResponder
 import androidx.compose.foundation.relocation.bringIntoViewResponder
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.material3.Icon
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.drawBehind
 import com.netmirror.netmirrortv.ui.theme.NetflixSansFontFamily
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.util.lerp
@@ -115,24 +115,52 @@ import androidx.navigation.NavHostController
 import com.netmirror.netmirrortv.navigation.Routes
 import com.netmirror.netmirrortv.utils.PlaybackProgressStore
 import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
 
 private const val RestoreWindowMs = 2500L
+// Windowed row (Netflix-TV style, no nested LazyRow): only this many cards of a row are
+// composed at a time -- the 5 visible + peek + buffer ahead for the next D-pad presses.
+// Cards outside the window are not composed, so their posters are not loaded either;
+// Coil only ever sees the window's images. The window shifts by one card as focus moves.
+private const val RowWindowSize = 8
+// Focused card may sit this far into the window before it shifts right (keeps 2 cards
+// composed ahead of focus, so rapid Right presses always have a card to land on).
+private const val RowWindowFocusSlot = 5
 private const val RestoreStepMs = 100L
+
+/**
+ * Shared "we left Home for a details screen and are coming back" state (carousel + rows + drawer).
+ * Lives outside composition because Home's own state is disposed while details is on top.
+ *
+ *  - [markNavigatingAway] is called right before navigating to details.
+ *  - [consumePending] is called once by HomeScreen when it is composed / resumed again.
+ *  - [active] stays true until HomeScreen's restore window is over ([finish]); the drawer uses it
+ *    to refuse the system's *default* focus in the meantime.
+ */
+internal object HomeReturnFocus {
+    @Volatile var active = false
+        private set
+    @Volatile private var pending = false
+
+    fun markNavigatingAway() { pending = true; active = true }
+    fun consumePending(): Boolean = pending.also { pending = false }
+    fun finish() { pending = false; active = false }
+}
 
 internal val RowCardShape = RoundedCornerShape(5)
 private val PosterPlaceholder = Regex("-{3,}")
 // Slightly bigger lift than before; neighbours are kept from covering it by the zIndex bump in HomeMediaCard.
-private const val CardFocusedScale = 1.06f
+internal const val CardFocusedScale = 1.06f
 // Clean white focus ring (Netflix-TV style). Swap for Color(0xFFE50914) to get the old red ring back.
-private val CardBorderColor = Color.White
-private val CardBorderWidth = 2.dp
+internal val CardBorderColor = Color.White
+internal val CardBorderWidth = 2.dp
 private val DeleteAccentColor = Color(0xFFE50914)
 // Continue Watching: show the delete chip only while its card (or the chip itself) is focused.
 private const val HideDeleteUntilFocused = true
 // Crossfade for posters on first load (memory-cache hits are not animated by Coil, so scrolling stays cheap).
-private const val PosterFadeMs = 180
-private val CardFocusedContainerColor = Color(0xFF303030)
-private val CardContainerColor = Color(0xFF202020)
+internal const val PosterFadeMs = 180
+internal val CardFocusedContainerColor = Color(0xFF303030)
+internal val CardContainerColor = Color(0xFF202020)
 
 internal const val LandscapeFullCardsCount = 5
 internal const val PortraitFullCardsCount = 5
@@ -191,6 +219,24 @@ internal object CenterBringIntoViewSpec : BringIntoViewSpec {
     }
 }
 
+// Vertical (LazyColumn) variant: row-to-row focus moves scroll a whole row height,
+// so the softer horizontal spring (320) settles too slowly and rapid D-pad presses
+// feel like the focus is trailing behind the scroll. A stiffer critically-damped
+// spring settles in ~0.17s instead of ~0.3s, still with no overshoot.
+@OptIn(ExperimentalFoundationApi::class)
+internal object VerticalCenterBringIntoViewSpec : BringIntoViewSpec {
+    override val scrollAnimationSpec: AnimationSpec<Float> = spring(
+        dampingRatio = Spring.DampingRatioNoBouncy,
+        stiffness = 650f,
+    )
+
+    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
+        val itemCenter = offset + size / 2f
+        val containerCenter = containerSize / 2f
+        return itemCenter - containerCenter
+    }
+}
+
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun HomeMediaRow(
@@ -198,6 +244,7 @@ internal fun HomeMediaRow(
     horizontalImageTemplate: String?,
     verticalImageTemplate: String?,
     rowPosition: Int?, // 0‑based index of this row in the LazyColumn
+    isLastRow: Boolean = false,
     hasCarousel: Boolean = false,
     imgReferer: String? = null,
     appNavController: NavHostController,
@@ -206,6 +253,14 @@ internal fun HomeMediaRow(
     onUpToCarousel: (() -> Unit)? = null,
     onDelete: ((String) -> Unit)? = null,
     onDeleteLastCard: ((rowPosition: Int) -> Unit)? = null,
+    // After a delete moves focus to a neighbour in this same row, HomeScreen must centre
+    // the row vertically itself: the focused card is already fully visible, so Compose's
+    // bring-into-view returns early ("max visible") and the centre spec never runs.
+    // [cardCenterOffsetPx] is the card centre measured from the top of this row item.
+    onCenterRow: ((rowPosition: Int, cardCenterOffsetPx: Int) -> Unit)? = null,
+    // True only for a short window after coming back from details: lets the restore below take
+    // focus back from the drawer, which may have received the system's default focus first.
+    forceRestore: Boolean = false,
 ) {
     val ids = remember(row.ids) {
         row.ids.split(',').map(String::trim).filter(String::isNotEmpty)
@@ -224,7 +279,10 @@ internal fun HomeMediaRow(
             }
         }
     }
-    var lastFocusedIndex by remember(ids) { mutableIntStateOf(0) }
+    // Plain ref, NOT snapshot state: it is written on every card focus and only
+    // read inside callbacks/effects. As state it was read in the row body, so
+    // every focus move recomposed the whole row.
+    val lastFocusedIndexRef = remember(ids) { intArrayOf(0) }
 
     val isTop10Row = row.cate.contains("top 10", ignoreCase = true)
     val isContinueWatchingRow = row.cate.startsWith("Continue Watching", ignoreCase = true) || row.cate.contains("Continue Watching", ignoreCase = true)
@@ -236,41 +294,111 @@ internal fun HomeMediaRow(
         }
     }
 
-    val rowState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
-    var rowHasFocus by remember { mutableStateOf(false) }
+    // State object (not `by` delegate): the row body must not read it, or every
+    // row enter/leave recomposes the whole row. Only RowTitle reads it.
+    val rowHasFocusState = remember { mutableStateOf(false) }
 
-    val focusRow: () -> Boolean = remember(cardFocusRequesters, rowState) {
+    // Card metrics from screen width directly: HomeScreen's LazyColumn has a fixed
+    // 100.dp start padding, so the row width is always screenWidth - 100.dp.
+    // (No BoxWithConstraints: its subcomposition ran for every row entering the
+    // viewport while scrolling.)
+    val density = LocalDensity.current
+    val screenWidth = LocalConfiguration.current.screenWidthDp.dp
+    val fallbackAvailableWidth = screenWidth - 100.dp
+    val cardWidth = remember(fallbackAvailableWidth, isPortraitRow) {
+        calculateCardWidth(fallbackAvailableWidth, isPortraitRow)
+    }
+    val aspectRatioValue = if (isPortraitRow) PortraitAspectRatio else LandscapeAspectRatio
+    val cardHeight = remember(cardWidth, aspectRatioValue) { cardWidth / aspectRatioValue }
+    val widthPx = remember(cardWidth, density) { with(density) { cardWidth.toPx() }.toInt() }
+    val heightPx = remember(widthPx, aspectRatioValue) { (widthPx / aspectRatioValue).toInt() }
+
+    // ---- Windowed row state (replaces the nested LazyRow) ----
+    // Only [windowStart, windowStart + RowWindowSize) cards are composed; the rest of
+    // the row does not exist in composition, so their posters are never requested.
+    // Not keyed by ids: deleting a card must keep the window where the user is.
+    val windowStartState = remember { mutableIntStateOf(0) }
+    val maxWindowStart = (ids.size - RowWindowSize).coerceAtLeast(0)
+    val windowStart = windowStartState.value.coerceIn(0, maxWindowStart)
+    // Horizontal translation of the whole strip, animated when focus moves so the
+    // focused card centres -- the same motion CenterBringIntoViewSpec gave LazyRow,
+    // but read in the layout phase (Modifier.offset lambda), so animating it
+    // recomposes nothing.
+    val rowOffsetPx = remember { Animatable(0f) }
+    // Strip's top inside this row item (below title + spacer), measured at layout.
+    // Plain ref, not state: written on layout, read only in the delete-focus effect.
+    val stripTopPxRef = remember { intArrayOf(0) }
+
+    val targetOffsetFor: (Int) -> Float = remember(ids.size, widthPx, fallbackAvailableWidth, density) {
+        { index ->
+            val viewportPx = with(density) { fallbackAvailableWidth.toPx() }
+            val stepPx = widthPx + with(density) { CardSpacing.toPx() }
+            val startPadPx = with(density) { RowStartPadding.toPx() }
+            val endPadPx = with(density) { RowEndPadding.toPx() }
+            val totalPx = startPadPx + ids.size * widthPx +
+                    (ids.size - 1).coerceAtLeast(0) * with(density) { CardSpacing.toPx() } + endPadPx
+            val minOffset = -(totalPx - viewportPx).coerceAtLeast(0f)
+            val cardCenterPx = startPadPx + index * stepPx + widthPx / 2f
+            (viewportPx / 2f - cardCenterPx).coerceIn(minOffset, 0f)
+        }
+    }
+
+    // Shift the window the minimum amount so [index] is composed with buffer around it.
+    val ensureWindowFor: (Int) -> Unit = remember(ids.size) {
+        { index ->
+            val start = windowStartState.value.coerceIn(0, (ids.size - RowWindowSize).coerceAtLeast(0))
+            val desired = when {
+                index > start + RowWindowFocusSlot -> index - RowWindowFocusSlot
+                index < start + 2 -> index - 2
+                else -> start
+            }
+            windowStartState.value =
+                desired.coerceIn(0, (ids.size - RowWindowSize).coerceAtLeast(0))
+        }
+    }
+
+    val animateRowToIndex: (Int) -> Unit = remember(targetOffsetFor, coroutineScope) {
+        { index ->
+            coroutineScope.launch {
+                // Same spring the LazyRow centre spec used; animateTo keeps velocity
+                // when interrupted, so holding Right glides instead of stuttering.
+                rowOffsetPx.animateTo(
+                    targetOffsetFor(index),
+                    spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 320f),
+                )
+            }
+        }
+    }
+
+    val focusRow: () -> Boolean = remember(cardFocusRequesters, ensureWindowFor, targetOffsetFor, coroutineScope) {
         {
-            val lastReq = cardFocusRequesters.getOrNull(lastFocusedIndex)
+            val lastIndex = lastFocusedIndexRef[0].coerceIn(0, (cardFocusRequesters.size - 1).coerceAtLeast(0))
+            val lastReq = cardFocusRequesters.getOrNull(lastIndex)
             if (lastReq != null && TvFocusManager.requestFocus(lastReq)) {
                 true
-            } else {
-                val visibleIndex = rowState.firstVisibleItemIndex
-                val visibleReq = cardFocusRequesters.getOrNull(visibleIndex)
-                if (visibleReq != null && TvFocusManager.requestFocus(visibleReq)) {
-                    true
-                } else if (cardFocusRequesters.isNotEmpty() && TvFocusManager.requestFocus(cardFocusRequesters.first())) {
-                    true
-                } else if (cardFocusRequesters.isNotEmpty()) {
-                    coroutineScope.launch {
-                        rowState.scrollToItem(0)
-                        repeat(6) {
-                            if (cardFocusRequesters.firstOrNull()?.let { TvFocusManager.requestFocus(it) } == true) return@launch
-                            delay(30L)
-                        }
+            } else if (cardFocusRequesters.isNotEmpty()) {
+                // Target card is outside the composed window: shift the window to it,
+                // snap the strip so it is centred, then request focus next frame.
+                ensureWindowFor(lastIndex)
+                coroutineScope.launch {
+                    rowOffsetPx.snapTo(targetOffsetFor(lastIndex))
+                    withFrameNanos { }
+                    repeat(6) {
+                        if (TvFocusManager.requestFocus(cardFocusRequesters.getOrNull(lastIndex))) return@launch
+                        delay(30L)
                     }
-                    true
-                } else {
-                    false
                 }
+                true
+            } else {
+                false
             }
         }
     }
 
     DisposableEffect(rowPosition, cardFocusRequesters, focusRow) {
         if (rowPosition != null && cardFocusRequesters.isNotEmpty()) {
-            val targetReq = cardFocusRequesters.getOrNull(lastFocusedIndex) ?: cardFocusRequesters.first()
+            val targetReq = cardFocusRequesters.getOrNull(lastFocusedIndexRef[0]) ?: cardFocusRequesters.first()
             TvFocusManager.rowFocusRequesters[rowPosition] = targetReq
             TvFocusManager.rowFocusCallbacks[rowPosition] = focusRow
             if (rowPosition == 0) {
@@ -289,19 +417,41 @@ internal fun HomeMediaRow(
     }
 
     var pendingFocusTargetId by remember { mutableStateOf<String?>(null) }
+    // Row size before the delete. The neighbour must only be focused once the deletion
+    // has actually landed in [ids]: focusing it before that focuses the old composition,
+    // which is then recreated (index/key/requester all change) and the focus gain -- and
+    // with it any vertical centring -- is lost.
+    var pendingDeleteFromSize by remember { mutableIntStateOf(-1) }
 
     LaunchedEffect(ids, pendingFocusTargetId) {
         val targetId = pendingFocusTargetId ?: return@LaunchedEffect
+        if (pendingDeleteFromSize != -1 && ids.size >= pendingDeleteFromSize) {
+            return@LaunchedEffect // delete not applied yet; re-runs when ids shrink
+        }
         val targetIndex = ids.indexOf(targetId)
-        if (targetIndex != -1) {
-            repeat(10) { attempt ->
-                val requester = cardFocusRequesters.getOrNull(targetIndex)
-                if (requester != null && TvFocusManager.requestFocus(requester)) {
-                    pendingFocusTargetId = null
-                    return@LaunchedEffect
+        if (targetIndex == -1) {
+            pendingFocusTargetId = null
+            pendingDeleteFromSize = -1
+            return@LaunchedEffect
+        }
+        // The neighbour must be inside the composed window to take focus.
+        ensureWindowFor(targetIndex)
+        rowOffsetPx.snapTo(targetOffsetFor(targetIndex))
+        withFrameNanos { }
+        repeat(10) { attempt ->
+            val requester = cardFocusRequesters.getOrNull(targetIndex)
+            if (requester != null && TvFocusManager.requestFocus(requester)) {
+                pendingFocusTargetId = null
+                pendingDeleteFromSize = -1
+                // Centre this row vertically, like focusing a card in the row above does.
+                // Bring-into-view will not do it here: the neighbour card is already fully
+                // visible, so Compose skips the scroll and the centre spec never runs.
+                if (rowPosition != null) {
+                    onCenterRow?.invoke(rowPosition, stripTopPxRef[0] + heightPx / 2)
                 }
-                delay(25L * (attempt + 1))
+                return@LaunchedEffect
             }
+            delay(25L * (attempt + 1))
         }
     }
 
@@ -313,8 +463,11 @@ internal fun HomeMediaRow(
     val onUserKey = remember { { userMoved = true } }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME, LocalLifecycleOwner.current) { restoreTick++ }
 
+    val forceRestoreNow by rememberUpdatedState(forceRestore)
+
     LaunchedEffect(ids, cardFocusRequesters, rowPosition, restoreTick) {
-        if (TvFocusManager.isUpdateDialogOpen || TvFocusManager.isDrawerFocused) return@LaunchedEffect
+        if (TvFocusManager.isUpdateDialogOpen) return@LaunchedEffect
+        if (TvFocusManager.isDrawerFocused && !forceRestoreNow) return@LaunchedEffect
         val targetId = TvFocusManager.lastFocusedHomeCardId ?: return@LaunchedEffect
         val lastRow = TvFocusManager.lastFocusedHomeRowPosition
         if (lastRow != null && lastRow != rowPosition) return@LaunchedEffect
@@ -323,23 +476,21 @@ internal fun HomeMediaRow(
 
         userMoved = false
         TvFocusManager.lastFocusedContentRequester = requester
+        // The target card must be composed to take focus: shift the window to it and
+        // snap the strip to its centred position, so Home resumes exactly as left.
+        ensureWindowFor(targetIndex)
+        rowOffsetPx.snapTo(targetOffsetFor(targetIndex))
         withFrameNanos { }
-        // The target card must be composed to take focus: bring it into the LazyRow only if needed.
-        if (rowState.layoutInfo.totalItemsCount > 0 &&
-            rowState.layoutInfo.visibleItemsInfo.none { it.index == targetIndex }
-        ) {
-            rowState.scrollToItem(targetIndex)
-        }
         // Sticky: the player/window may clear focus AFTER our first successful request, so keep
         // re-requesting only while the row isn't focused and drawer/dialogs aren't active.
         var elapsed = 0L
         while (elapsed < RestoreWindowMs &&
             !userMoved &&
-            !TvFocusManager.isDrawerFocused &&
+            (forceRestoreNow || !TvFocusManager.isDrawerFocused) &&
             !TvFocusManager.isUpdateDialogOpen &&
             TvFocusManager.lastFocusedHomeCardId == targetId
         ) {
-            if (!rowHasFocus) {
+            if (!rowHasFocusState.value) {
                 TvFocusManager.requestFocus(requester)
             }
             delay(RestoreStepMs)
@@ -347,10 +498,6 @@ internal fun HomeMediaRow(
             withFrameNanos { }
         }
     }
-
-    val density = LocalDensity.current
-    val screenWidth = LocalConfiguration.current.screenWidthDp.dp
-    val fallbackAvailableWidth = screenWidth - 100.dp
 
     // CardDefaults.border/colors are @Composable (they cache internally), so they must not be
     // called inside remember { }.
@@ -368,57 +515,55 @@ internal fun HomeMediaRow(
     val cardScale = remember { CardDefaults.scale(focusedScale = CardFocusedScale) }
     val cardShape = remember { CardDefaults.shape(shape = RowCardShape) }
 
-    // Drawn-phase read only (graphicsLayer) so the fade never recomposes the row.
-    val titleAlpha = animateFloatAsState(
-        targetValue = if (rowHasFocus) 1f else 0.7f,
-        animationSpec = tween(220),
-        label = "rowTitleAlpha",
-    )
-
-    BoxWithConstraints(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 16.dp, bottom = 12.dp)
     ) {
-        val availableWidth = if (maxWidth > 0.dp && maxWidth != Dp.Infinity) {
-            maxWidth
-        } else {
-            fallbackAvailableWidth
-        }
-        val cardWidth = remember(availableWidth, isPortraitRow) { calculateCardWidth(availableWidth, isPortraitRow) }
-        val aspectRatioValue = if (isPortraitRow) PortraitAspectRatio else LandscapeAspectRatio
-        val widthPx = remember(cardWidth, density) { with(density) { cardWidth.toPx() }.toInt() }
-        val heightPx = remember(widthPx, aspectRatioValue) { (widthPx / aspectRatioValue).toInt() }
+        RowTitle(text = row.cate, rowHasFocusState = rowHasFocusState)
+        Spacer(Modifier.height(16.dp))
 
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Text(
-                text = row.cate,
-                color = Color.White,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Medium,
-                fontFamily = NetflixSansFontFamily,
-                // Lines the title up with the first card (the row has RowStartPadding).
+        // Windowed strip instead of a nested LazyRow: only the cards in
+        // [windowStart, windowStart + RowWindowSize) are composed, so only their
+        // posters load. Focus moves translate the strip (layout-phase offset, no
+        // recomposition) and shift the window by one card at a time. There is no
+        // lazy subcomposition/measure pass when this row enters the LazyColumn
+        // viewport, which is what made vertical scrolling hitch.
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(cardHeight)
+                // Clip horizontally only: cards sliding left must disappear at the
+                // drawer edge (LazyRow used to clip them), but the focused card's
+                // scale/ring overflow above and below must stay visible.
+                .drawWithContent {
+                    clipRect(left = 0f, top = -100_000f, right = size.width, bottom = size.height + 100_000f) {
+                        this@drawWithContent.drawContent()
+                    }
+                }
+                .onFocusChanged { rowHasFocusState.value = it.hasFocus }
+                .onGloballyPositioned {
+                    stripTopPxRef[0] = it.positionInParent().y.roundToInt()
+                }
+        ) {
+            Row(
                 modifier = Modifier
-                    .padding(start = RowStartPadding)
-                    .graphicsLayer { alpha = titleAlpha.value },
-            )
-            Spacer(Modifier.height(16.dp))
-
-            CompositionLocalProvider(LocalBringIntoViewSpec provides CenterBringIntoViewSpec) {
-                LazyRow(
-                    state = rowState,
-                    contentPadding = PaddingValues(start = RowStartPadding, end = RowEndPadding),
-                    horizontalArrangement = Arrangement.spacedBy(CardSpacing),
-                    modifier = Modifier.onFocusChanged { rowHasFocus = it.hasFocus }
-                ) {
-                    itemsIndexed(
-                        items = ids,
-                        key = { index, id -> "${id}_$index" },
-                        contentType = { _, _ -> if (isPortraitRow) "portrait" else "landscape" },
-                    ) { index, id ->
-                        val onFocused: () -> Unit = remember(index, cardFocusRequesters, id, rowPosition) {
+                    .offset { IntOffset(rowOffsetPx.value.roundToInt(), 0) }
+                    .wrapContentWidth(unbounded = true, align = Alignment.Start)
+            ) {
+                // Keeps every card at its true x (start padding + index * step) even
+                // though earlier cards are not composed, so D-pad focus geometry and
+                // the strip translation stay correct when the window shifts.
+                Spacer(Modifier.width(RowStartPadding + (cardWidth + CardSpacing) * windowStart))
+                val windowEnd = (windowStart + RowWindowSize).coerceAtMost(ids.size)
+                for (index in windowStart until windowEnd) {
+                    val id = ids[index]
+                    key("${id}_$index") {
+                        val onFocused: () -> Unit = remember(index, cardFocusRequesters, id, rowPosition, ensureWindowFor, animateRowToIndex) {
                             {
-                                lastFocusedIndex = index
+                                lastFocusedIndexRef[0] = index
+                                ensureWindowFor(index)
+                                animateRowToIndex(index)
                                 TvFocusManager.lastFocusedContentRequester = cardFocusRequesters[index]
                                 TvFocusManager.lastFocusedHomeCardId = id
                                 TvFocusManager.lastFocusedHomeRowPosition = rowPosition
@@ -434,11 +579,13 @@ internal fun HomeMediaRow(
                                 if (index + 1 < ids.size) {
                                     // 1. Right side has card -> focus it
                                     val targetId = ids[index + 1]
+                                    pendingDeleteFromSize = ids.size
                                     pendingFocusTargetId = targetId
                                     onDelete?.invoke(id)
                                 } else if (index > 0) {
                                     // 2. Else in left side -> focus it
                                     val targetId = ids[index - 1]
+                                    pendingDeleteFromSize = ids.size
                                     pendingFocusTargetId = targetId
                                     onDelete?.invoke(id)
                                 } else {
@@ -470,7 +617,9 @@ internal fun HomeMediaRow(
                             isContinueWatching = isContinueWatchingRow,
                             rank = index + 1,
                             isFirstInRow = index == 0,
+                            isLastInRow = index == ids.lastIndex,
                             isFirstRow = (rowPosition == 0),
+                            isLastRow = isLastRow,
                             rowPosition = rowPosition,
                             hasCarousel = hasCarousel,
                             cardWidth = cardWidth,
@@ -489,11 +638,34 @@ internal fun HomeMediaRow(
                             onDelete = handleDeleteCard,
                             appNavController = appNavController
                         )
+                        Spacer(Modifier.width(CardSpacing))
                     }
                 }
             }
         }
     }
+}
+
+/** Isolated so the row-focus alpha animation only recomposes the title, not the whole row. */
+@Composable
+private fun RowTitle(text: String, rowHasFocusState: State<Boolean>) {
+    // Drawn-phase read only (graphicsLayer) so the fade never recomposes the row.
+    val titleAlpha = animateFloatAsState(
+        targetValue = if (rowHasFocusState.value) 1f else 0.7f,
+        animationSpec = tween(220),
+        label = "rowTitleAlpha",
+    )
+    Text(
+        text = text,
+        color = Color.White,
+        fontSize = 20.sp,
+        fontWeight = FontWeight.Medium,
+        fontFamily = NetflixSansFontFamily,
+        // Lines the title up with the first card (the row has RowStartPadding).
+        modifier = Modifier
+            .padding(start = RowStartPadding)
+            .graphicsLayer { alpha = titleAlpha.value },
+    )
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -507,7 +679,9 @@ private fun HomeMediaCard(
     isContinueWatching: Boolean = false,
     rank: Int,
     isFirstInRow: Boolean,
+    isLastInRow: Boolean = false,
     isFirstRow: Boolean = false,
+    isLastRow: Boolean = false,
     rowPosition: Int? = null,
     hasCarousel: Boolean = false,
     cardWidth: androidx.compose.ui.unit.Dp,
@@ -560,11 +734,16 @@ private fun HomeMediaCard(
     // Continue Watching: the tiny delete chip must not drive the vertical scroll (it used to centre the
     // chip, i.e. the card's top-right corner, in the viewport). Any bring-into-view request coming from
     // inside this card is widened to the whole card, so focusing the chip scrolls exactly like focusing the card.
-    var cardSize by remember { mutableStateOf(IntSize.Zero) }
-    val cardBringIntoViewResponder = remember(cardSize) {
+    //
+    // The size comes from widthPx/heightPx (the card is exactly width(cardWidth).aspectRatio(..)), NOT
+    // from onSizeChanged: after deleting a card its neighbour is re-created (item keys contain the
+    // index), and a fresh card has size 0x0 until its first layout. The focus request that follows the
+    // delete arrives before that, so the parent got a 0x0 rect at the card's top-left corner and
+    // scrolled the list so the card's *top edge* sat at the screen centre, i.e. the row ended up too low.
+    val cardBringIntoViewResponder = remember(widthPx, heightPx) {
         object : BringIntoViewResponder {
             override fun calculateRectForParent(localRect: Rect): Rect =
-                Rect(0f, 0f, cardSize.width.toFloat(), cardSize.height.toFloat())
+                Rect(0f, 0f, widthPx.toFloat(), heightPx.toFloat())
 
             override suspend fun bringChildIntoView(localRect: () -> Rect?) = Unit
         }
@@ -577,7 +756,6 @@ private fun HomeMediaCard(
             .then(
                 if (isContinueWatching) {
                     Modifier
-                        .onSizeChanged { cardSize = it }
                         .bringIntoViewResponder(cardBringIntoViewResponder)
                 } else {
                     Modifier
@@ -595,6 +773,7 @@ private fun HomeMediaCard(
                 }
                 Log.d("HomeMediaRows", "Clicked card ID: $id")
                 onFocused()
+                HomeReturnFocus.markNavigatingAway()
                 appNavController.navigate(Routes.details(id))
             },
             modifier = Modifier
@@ -622,12 +801,22 @@ private fun HomeMediaCard(
                                 TvFocusManager.requestFocus(deleteFocusRequester)
                                 true
                             }
+                            isLastInRow && event.key == Key.DirectionRight -> {
+                                // Last card: consume Right so Compose's default focus
+                                // search does not jump to a card in the row above.
+                                true
+                            }
                             isContinueWatching && (event.key == Key.Delete || event.key == Key.Menu) -> {
                                 onDelete?.invoke()
                                 true
                             }
                             isFirstInRow && event.key == Key.DirectionLeft -> {
-                                TvFocusManager.moveFocusToDrawer()
+                                TvFocusManager.requestDrawerFocus()
+                                true
+                            }
+                            isLastRow && event.key == Key.DirectionDown -> {
+                                // Bottom edge: consume so focus search cannot
+                                // jump to the drawer account logo.
                                 true
                             }
                             isFirstRow && hasCarousel && event.key == Key.DirectionUp -> {
@@ -665,7 +854,7 @@ private fun HomeMediaCard(
                                 }
                                 setHeader("X-Requested-With", Constants.X_REQUESTED_WITH)
                             }
-                            .crossfade(PosterFadeMs)
+                            .crossfade(false) // no fade while scrolling; container colour is the placeholder
                             .build()
                     },
                     contentDescription = null,
@@ -801,7 +990,11 @@ private fun HomeMediaCard(
                             }
                             event.type == KeyEventType.KeyDown &&
                                     event.key == Key.DirectionRight -> {
-                                if (TvFocusManager.requestFocus(nextCardFocusRequester)) {
+                                // No next card (last CW card): consume Right so focus
+                                // does not jump to the row above.
+                                if (nextCardFocusRequester == null) {
+                                    true
+                                } else if (TvFocusManager.requestFocus(nextCardFocusRequester)) {
                                     true
                                 } else {
                                     false

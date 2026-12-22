@@ -11,7 +11,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.AlertDialog
@@ -26,8 +29,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
@@ -35,10 +40,17 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
+import coil.imageLoader
+import coil.request.ImageRequest
+import coil.size.Precision
+import coil.size.Size
+import com.netmirror.netmirrortv.utils.Constants
 import com.netmirror.netmirrortv.utils.TvFocusManager
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -49,13 +61,15 @@ fun HomeScreen(
 ) {
     val context = LocalContext.current
     var showExitDialog by remember { mutableStateOf(false) }
+    val mainActive = LocalMainScreenActive.current
+    val isMainActiveState by rememberUpdatedState(mainActive)
 
     DisposableEffect(Unit) {
         TvFocusManager.activeScreen = TvFocusManager.ScreenTab.HOME
         onDispose { }
     }
 
-    BackHandler(enabled = LocalMainScreenActive.current) {
+    BackHandler(enabled = mainActive) {
         showExitDialog = true
     }
 
@@ -63,7 +77,7 @@ fun HomeScreen(
         AlertDialog(
             onDismissRequest = {
                 showExitDialog = false
-                TvFocusManager.moveFocusToContent()
+                TvFocusManager.requestContentFocus()
             },
             title = { Text("Exit App") },
             text = { Text("Are you sure you want to exit the app?") },
@@ -75,7 +89,7 @@ fun HomeScreen(
             dismissButton = {
                 TextButton(onClick = {
                     showExitDialog = false
-                    TvFocusManager.moveFocusToContent()
+                    TvFocusManager.requestContentFocus()
                 }) {
                     Text("Cancel")
                 }
@@ -90,7 +104,7 @@ fun HomeScreen(
     if (loading || home == null) {
         wasDrawerFocusedDuringLoading = TvFocusManager.isDrawerFocused
         HomeLoadingShimmer(
-            isDialogOpen = showExitDialog || TvFocusManager.isUpdateDialogOpen
+            isDialogOpen = showExitDialog || TvFocusManager.isUpdateDialogOpen || !mainActive
         )
         return
     }
@@ -107,6 +121,58 @@ fun HomeScreen(
     val listState = rememberLazyListState()
     val configuration = LocalConfiguration.current
     val hasCarousel = homeResponse.slider.isNotEmpty()
+
+    // Netflix-style poster prefetch for the next 2 rows below the viewport, so their
+    // images are already in Coil's cache when focus lands there. Only each row's
+    // first window of cards (8, matching RowWindowSize in HomeMediaRows) is
+    // prefetched -- every other poster still loads lazily when its card composes.
+    // Requests are built exactly like HomeMediaCard's (same URL, size, precision,
+    // headers) so they hit the same cache key instead of decoding twice.
+    val density = LocalDensity.current
+    val prefetchedRows = remember(homeResponse) { mutableSetOf<String>() }
+    LaunchedEffect(listState, validPosts, hasCarousel, homeResponse) {
+        snapshotFlow { listState.layoutInfo.visibleItemsInfo.map { it.index } }
+            .distinctUntilChanged()
+            .collect { visibleIndices ->
+                val lastVisibleRow = (visibleIndices.maxOrNull() ?: 0) - if (hasCarousel) 1 else 0
+                for (rowPos in (lastVisibleRow + 1)..(lastVisibleRow + 2)) {
+                    val row = validPosts.getOrNull(rowPos) ?: continue
+                    if (!prefetchedRows.add("$rowPos|${row.cate}")) continue
+                    val isPortraitRow = row.row.equals("v", ignoreCase = true)
+                    val template = if (isPortraitRow) {
+                        homeResponse.imageCdnVertical ?: homeResponse.imageCdn
+                    } else {
+                        homeResponse.imageCdnHorizontal ?: homeResponse.imageCdn
+                    }
+                    val cardWidth = calculateCardWidth(configuration.screenWidthDp.dp - 100.dp, isPortraitRow)
+                    val widthPx = with(density) { cardWidth.toPx() }.toInt()
+                    val aspect = if (isPortraitRow) PortraitAspectRatio else LandscapeAspectRatio
+                    val heightPx = (widthPx / aspect).toInt()
+                    row.ids.split(',').map(String::trim).filter(String::isNotEmpty)
+                        .take(8)
+                        .forEach { id ->
+                            val url = resolveCardImageUrl(template, id)
+                            if (url.isNotEmpty()) {
+                                context.imageLoader.enqueue(
+                                    ImageRequest.Builder(context)
+                                        .data(url)
+                                        .size(Size(widthPx, heightPx))
+                                        .precision(Precision.INEXACT)
+                                        .allowRgb565(true)
+                                        .apply {
+                                            val referer = homeResponse.imgReferer
+                                            if (!referer.isNullOrBlank()) {
+                                                setHeader("Referer", referer)
+                                            }
+                                            setHeader("X-Requested-With", Constants.X_REQUESTED_WITH)
+                                        }
+                                        .build()
+                                )
+                            }
+                        }
+                }
+            }
+    }
 
     val selectedPage by viewModel.page.collectAsState()
     val selectedOtt by com.netmirror.netmirrortv.utils.AppSession.selectedOtt.collectAsState()
@@ -173,7 +239,8 @@ fun HomeScreen(
             TvFocusManager.currentScreenContentRequester = firstCardFocusRequester
         }
 
-        if (TvFocusManager.activeScreen != TvFocusManager.ScreenTab.HOME ||
+        if (!isMainActiveState ||
+            TvFocusManager.activeScreen != TvFocusManager.ScreenTab.HOME ||
             TvFocusManager.isDrawerFocused ||
             TvFocusManager.isUpdateDialogOpen ||
             showExitDialog
@@ -184,7 +251,7 @@ fun HomeScreen(
         if (TvFocusManager.isCarouselLastFocused) {
             coroutineScope.launch {
                 repeat(10) { attempt ->
-                    if (TvFocusManager.isDrawerFocused || TvFocusManager.isUpdateDialogOpen) return@launch
+                    if (!isMainActiveState || TvFocusManager.isDrawerFocused || TvFocusManager.isUpdateDialogOpen) return@launch
                     if (TvFocusManager.requestFocus(TvFocusManager.carousel)) return@launch
                     kotlinx.coroutines.delay(30L * (attempt + 1))
                 }
@@ -192,7 +259,7 @@ fun HomeScreen(
         } else if (TvFocusManager.lastFocusedHomeCardId != null) {
             coroutineScope.launch {
                 repeat(10) { attempt ->
-                    if (TvFocusManager.isDrawerFocused || TvFocusManager.isUpdateDialogOpen) return@launch
+                    if (!isMainActiveState || TvFocusManager.isDrawerFocused || TvFocusManager.isUpdateDialogOpen) return@launch
                     if (TvFocusManager.requestFocus(TvFocusManager.lastFocusedContentRequester)) return@launch
                     kotlinx.coroutines.delay(30L * (attempt + 1))
                 }
@@ -202,7 +269,7 @@ fun HomeScreen(
 
     // When switching page or OTT provider: scroll to top index and reset focus.
     // Also ensure initial content focus lands on the carousel/first card with drawer closed.
-    LaunchedEffect(selectedPage, selectedOtt) {
+    LaunchedEffect(selectedPage, selectedOtt, mainActive) {
         if (selectedPage != lastPage || selectedOtt != lastOtt) {
             lastPage = selectedPage
             lastOtt = selectedOtt
@@ -218,7 +285,8 @@ fun HomeScreen(
                 TvFocusManager.currentScreenContentRequester = firstCardFocusRequester
             }
         }
-        if (!showExitDialog &&
+        if (mainActive &&
+            !showExitDialog &&
             !TvFocusManager.isUpdateDialogOpen &&
             !wasDrawerFocusedDuringLoading &&
             !TvFocusManager.isCarouselLastFocused &&
@@ -226,7 +294,7 @@ fun HomeScreen(
         ) {
             withFrameNanos { }
             repeat(12) { attempt ->
-                if (showExitDialog || TvFocusManager.isUpdateDialogOpen) {
+                if (!isMainActiveState || showExitDialog || TvFocusManager.isUpdateDialogOpen) {
                     return@LaunchedEffect
                 }
                 val focused = if (hasCarousel) {
@@ -243,9 +311,13 @@ fun HomeScreen(
 
     val screenHeight = configuration.screenHeightDp.dp
 
-    CompositionLocalProvider(LocalBringIntoViewSpec provides CenterBringIntoViewSpec) {
+    CompositionLocalProvider(LocalBringIntoViewSpec provides VerticalCenterBringIntoViewSpec) {
         LazyColumn(
             state = listState,
+            // NOTE: no beyondBoundsItemCount here -- it needs foundation 1.7+, which
+            // this project does not have yet. The next rows' posters are prefetched
+            // into Coil's cache instead (see the prefetch effect above), and each row
+            // is now a cheap windowed strip, so composing it on entry is light.
             verticalArrangement = Arrangement.spacedBy(8.dp),
             // No extra bottom padding: the list stops scrolling when the last row reaches the bottom edge,
             // instead of leaving a half-screen gap so the last row could be centred.
@@ -292,6 +364,7 @@ fun HomeScreen(
                     HomeMediaRow(
                         row = row,
                         rowPosition = index,
+                        isLastRow = index == validPosts.lastIndex,
                         hasCarousel = hasCarousel,
                         imgReferer = homeResponse.imgReferer,
                         horizontalImageTemplate = homeResponse.imageCdnHorizontal ?: homeResponse.imageCdn,
@@ -350,6 +423,33 @@ fun HomeScreen(
                                         if (TvFocusManager.requestFocus(TvFocusManager.firstCardRequester)) return@launch
                                         delay(30L * (attempt + 1))
                                     }
+                                }
+                            }
+                        },
+                        onCenterRow = { rowPos, cardCenterOffsetPx ->
+                            // Delete moved focus to a neighbour in the same row. That card is
+                            // already fully visible, so bring-into-view skips scrolling and
+                            // the row never centres -- scroll it to centre explicitly, with
+                            // the same spring the vertical centre spec uses. (Last-card
+                            // delete centres because onDeleteLastCard scrolls + focuses a
+                            // card that was not fully visible.)
+                            coroutineScope.launch {
+                                withFrameNanos { }
+                                val listIndex = if (hasCarousel) rowPos + 1 else rowPos
+                                val item = listState.layoutInfo.visibleItemsInfo
+                                    .firstOrNull { it.index == listIndex } ?: return@launch
+                                val viewportCenter = (listState.layoutInfo.viewportStartOffset +
+                                        listState.layoutInfo.viewportEndOffset) / 2f
+                                val cardCenter = item.offset + cardCenterOffsetPx
+                                val delta = cardCenter - viewportCenter
+                                if (kotlin.math.abs(delta) > 1f) {
+                                    listState.animateScrollBy(
+                                        delta,
+                                        spring(
+                                            dampingRatio = Spring.DampingRatioNoBouncy,
+                                            stiffness = 650f,
+                                        ),
+                                    )
                                 }
                             }
                         }

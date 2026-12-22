@@ -16,8 +16,6 @@ object Constants {
         }
     }
 
-    val USER_AGENT = DEFAULT_USER_AGENT
-
     val ENCODED_URLS = listOf(
         "aHR0cHM6Ly9tb2JpbGVkZXRlY3RzLmNvbQ==",
     "aHR0cHM6Ly9tb2JpbGVkZXRlY3QuYXBw",

@@ -26,14 +26,18 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -61,9 +65,12 @@ import kotlinx.coroutines.launch
 val LocalMainScreenActive = compositionLocalOf { true }
 
 /**
- * A LifecycleOwner that mirrors the real one but is capped at STARTED while MainScreen
- * is covered. When it becomes active again it goes back to RESUMED, so every existing
- * LifecycleEventEffect(ON_RESUME) in Home / Search / OTT (focus restore) fires again.
+ * A LifecycleOwner that mirrors the real one but is capped at CREATED while MainScreen
+ * is covered. Dropping to CREATED fires ON_STOP, which detaches MainScreen's inner NavHost
+ * PredictiveBackHandler and drawer BackHandler from OnBackPressedDispatcher while Details /
+ * Player is on top (so Back goes straight to the outer NavHost), while keeping MainScreen
+ * alive in composition. When MainScreen becomes active again it returns to RESUMED, firing
+ * ON_RESUME so Home / Search / OTT focus restore runs again.
  */
 private class GatedLifecycleOwner : LifecycleOwner {
     val registry = LifecycleRegistry(this)
@@ -89,7 +96,7 @@ private fun rememberGatedLifecycleOwner(isActive: Boolean): LifecycleOwner {
     }
 
     val target =
-        if (!isActive && parentState.isAtLeast(Lifecycle.State.RESUMED)) Lifecycle.State.STARTED
+        if (!isActive && parentState.isAtLeast(Lifecycle.State.STARTED)) Lifecycle.State.CREATED
         else parentState
 
     SideEffect {
@@ -100,6 +107,7 @@ private fun rememberGatedLifecycleOwner(isActive: Boolean): LifecycleOwner {
     return owner
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun MainScreen(
     appNavController: NavHostController,
@@ -211,6 +219,7 @@ fun MainScreen(
 
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: Routes.HOME
+    val currentRouteState by rememberUpdatedState(currentRoute)
 
     var selectedIndex by rememberSaveable {
         mutableIntStateOf(0)
@@ -222,56 +231,35 @@ fun MainScreen(
             Routes.OTT -> TvFocusManager.ScreenTab.OTT
             else -> TvFocusManager.ScreenTab.HOME
         }
-        if (currentRoute == Routes.HOME && selectedIndex !in 0..2) {
-            selectedIndex = 0
-        }
-    }
-
-    fun selectHomePage(targetPage: String) {
-        TvFocusManager.activeScreen = TvFocusManager.ScreenTab.HOME
-        if (homeViewModel.page.value != targetPage) {
-            TvFocusManager.clearHomeFocusState()
-            homeViewModel.loadHome(targetPage)
-        } else if (currentRoute != Routes.HOME) {
-            TvFocusManager.currentScreenContentRequester = null
-            TvFocusManager.lastFocusedSearchCardId = null
-            if (TvFocusManager.lastFocusedHomeCardId == null && !TvFocusManager.isCarouselLastFocused) {
-                TvFocusManager.lastFocusedContentRequester = null
-            }
-        }
-
-        if (currentRoute != Routes.HOME) {
-            navController.navigate(Routes.HOME) {
-                popUpTo(navController.graph.findStartDestination().id) {
-                    saveState = true
-                }
-                launchSingleTop = true
-                restoreState = true
+        if (currentRoute == Routes.HOME && selectedIndex !in listOf(0, 2, 3)) {
+            selectedIndex = when (homeViewModel.page.value) {
+                "show" -> 2
+                "movie" -> 3
+                else -> 0
             }
         }
     }
 
-    val onSelectTab: (Int) -> Unit = { index ->
-        selectedIndex = index
+    val onSelectTab: (Int) -> Unit = remember(navController, homeViewModel) {
+        { index ->
+            val routeNow = currentRouteState
+            selectedIndex = index
 
-        when (index) {
-            // Home
-            0 -> selectHomePage("all")
-
-            // TV Shows
-            2 -> selectHomePage("show")
-
-            // Movies
-            3 -> selectHomePage("movie")
-
-            // Search
-            1 -> {
-                TvFocusManager.activeScreen = TvFocusManager.ScreenTab.SEARCH
-                TvFocusManager.lastFocusedSearchCardId = null
-                TvFocusManager.searchLastCardRequester = null
-                if (currentRoute != Routes.SEARCH) {
+            fun selectHomePage(targetPage: String) {
+                TvFocusManager.activeScreen = TvFocusManager.ScreenTab.HOME
+                if (homeViewModel.page.value != targetPage) {
+                    TvFocusManager.clearHomeFocusState()
+                    homeViewModel.loadHome(targetPage)
+                } else if (routeNow != Routes.HOME) {
                     TvFocusManager.currentScreenContentRequester = null
-                    navController.navigate(Routes.SEARCH) {
+                    TvFocusManager.lastFocusedSearchCardId = null
+                    if (TvFocusManager.lastFocusedHomeCardId == null && !TvFocusManager.isCarouselLastFocused) {
+                        TvFocusManager.lastFocusedContentRequester = null
+                    }
+                }
+
+                if (routeNow != Routes.HOME) {
+                    navController.navigate(Routes.HOME) {
                         popUpTo(navController.graph.findStartDestination().id) {
                             saveState = true
                         }
@@ -281,20 +269,63 @@ fun MainScreen(
                 }
             }
 
-            // OTT
-            4 -> {
-                TvFocusManager.activeScreen = TvFocusManager.ScreenTab.OTT
-                if (currentRoute != Routes.OTT) {
-                    TvFocusManager.currentScreenContentRequester = null
-                    navController.navigate(Routes.OTT) {
-                        popUpTo(navController.graph.findStartDestination().id) {
-                            saveState = true
+            when (index) {
+                // Home
+                0 -> selectHomePage("all")
+
+                // TV Shows
+                2 -> selectHomePage("show")
+
+                // Movies
+                3 -> selectHomePage("movie")
+
+                // Search
+                1 -> {
+                    TvFocusManager.activeScreen = TvFocusManager.ScreenTab.SEARCH
+                    TvFocusManager.lastFocusedSearchCardId = null
+                    TvFocusManager.searchLastCardRequester = null
+                    if (routeNow != Routes.SEARCH) {
+                        TvFocusManager.currentScreenContentRequester = null
+                        navController.navigate(Routes.SEARCH) {
+                            popUpTo(navController.graph.findStartDestination().id) {
+                                saveState = true
+                            }
+                            launchSingleTop = true
+                            restoreState = true
                         }
-                        launchSingleTop = true
-                        restoreState = true
+                    }
+                }
+
+                // OTT
+                4 -> {
+                    TvFocusManager.activeScreen = TvFocusManager.ScreenTab.OTT
+                    if (routeNow != Routes.OTT) {
+                        TvFocusManager.currentScreenContentRequester = null
+                        navController.navigate(Routes.OTT) {
+                            popUpTo(navController.graph.findStartDestination().id) {
+                                saveState = true
+                            }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
                     }
                 }
             }
+            // Selecting a section always lands focus in its content (Netflix
+            // style), verified and retried until the screen is ready -- this
+            // covers drawer clicks and the OTT card -> Home jump alike.
+            TvFocusManager.requestContentFocus()
+        }
+    }
+
+    val onAccountClick: () -> Unit = remember { { showAccountDialog = true } }
+    val blockMainFocus by rememberUpdatedState(showUpdateDialog || !isActive)
+    val focusManager = LocalFocusManager.current
+    var mainBoxHasFocus by remember { mutableStateOf(false) }
+
+    LaunchedEffect(blockMainFocus, mainBoxHasFocus) {
+        if (blockMainFocus && mainBoxHasFocus) {
+            focusManager.clearFocus()
         }
     }
 
@@ -307,54 +338,76 @@ fun MainScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .then(
-                        if (showUpdateDialog || !isActive) Modifier.focusProperties { canFocus = false }
-                        else Modifier
-                    )
+                    .onFocusChanged { mainBoxHasFocus = it.hasFocus }
+                    .focusProperties {
+                        if (blockMainFocus) {
+                            canFocus = false
+                            onEnter = { cancelFocusChange() }
+                        }
+                    }
+                    .focusGroup()
             ) {
                 AppModalNavigationDrawer(
                     selectedIndex = selectedIndex,
                     onItemSelected = onSelectTab,
-                    onAccountClick = {
-                        showAccountDialog = true
-                    },
+                    onAccountClick = onAccountClick,
                     isAccountDialogOpen = showAccountDialog
                 ) {
-                    NavHost(
-                        navController = navController,
-                        startDestination = Routes.HOME
+                    // Probe: tells the verified transfer engine when content
+                    // really holds focus (hasFocus propagates up from the
+                    // focused carousel/card/field inside the NavHost).
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .onFocusChanged { TvFocusManager.isContentFocused = it.hasFocus }
                     ) {
-                        composable(Routes.HOME) {
-                            HomeScreen(
-                                viewModel = homeViewModel,
-                                appNavController = appNavController,
-                            )
-                        }
+                        NavHost(
+                            navController = navController,
+                            startDestination = Routes.HOME
+                        ) {
+                            composable(Routes.HOME) {
+                                HomeScreen(
+                                    viewModel = homeViewModel,
+                                    appNavController = appNavController,
+                                )
+                            }
 
-                        composable(Routes.SEARCH) {
-                            SearchScreen(appNavController = appNavController)
-                        }
+                            composable(Routes.SEARCH) {
+                                SearchScreen(appNavController = appNavController)
+                            }
 
-                        composable(Routes.OTT) {
-                            OttScreen(
-                                onNavigateToHome = {
-                                    TvFocusManager.clearHomeFocusState()
-                                    onSelectTab(0)
-                                }
-                            )
+                            composable(Routes.OTT) {
+                                OttScreen(
+                                    onNavigateToHome = {
+                                        TvFocusManager.clearHomeFocusState()
+                                        onSelectTab(0)
+                                    }
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            if (homeError != null) {
+            // This toast sits outside the NavHost, so it has to follow the current tab itself.
+            var homeToastDismissed by remember(homeError) { mutableStateOf(false) }
+
+            // Leaving Home closes it for good, so it does not come back on return.
+            LaunchedEffect(currentRoute) {
+                if (currentRoute != Routes.HOME && homeError != null) {
+                    homeToastDismissed = true
+                }
+            }
+
+            if (homeError != null && currentRoute == Routes.HOME && !homeToastDismissed) {
                 AppToast(
                     title = "Network Error",
                     message = "Main Page Loading Fail, Retry after some times.",
-                    durationMs = 60000L,
+                    durationMs = 30000L,
+                    onDismiss = { homeToastDismissed = true },
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(bottom = 40.dp)
+                        .padding(bottom = 16.dp)
                 )
             }
 
@@ -362,9 +415,9 @@ fun MainScreen(
                 if (showAccountDialog) {
                     wasAccountDialogOpened = true
                 } else if (wasAccountDialogOpened) {
-                    repeat(8) { attempt ->
-                        val restored = TvFocusManager.restoreAccountFocus()
-                        if (restored) return@LaunchedEffect
+                    repeat(12) { attempt ->
+                        if (TvFocusManager.isDrawerFocused) return@LaunchedEffect
+                        TvFocusManager.restoreAccountFocus()
                         delay(35L * (attempt + 1))
                     }
                 }
@@ -402,10 +455,10 @@ fun MainScreen(
                             showUpdateDialog = false
                             TvFocusManager.isUpdateDialogOpen = false
                             coroutineScope.launch {
-                                repeat(12) { attempt ->
-                                    val success = TvFocusManager.focusCarouselDirectly() ||
+                                repeat(16) { attempt ->
+                                    if (TvFocusManager.isContentFocused) return@launch
+                                    TvFocusManager.focusCarouselDirectly() ||
                                             TvFocusManager.moveFocusToContent()
-                                    if (success) return@launch
                                     delay(35L * (attempt + 1))
                                 }
                             }

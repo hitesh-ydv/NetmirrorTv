@@ -12,6 +12,31 @@ object TvFocusManager {
     var isUpdateDialogOpen: Boolean = false
     var isDrawerFocused: Boolean by mutableStateOf(false)
 
+    // True while any element of the visible screen's content (carousel, card,
+    // search field, OTT card, loading placeholder) really holds focus.
+    // MainScreen feeds this from the NavHost wrapper's onFocusChanged.
+    // FocusRequester.requestFocus() not throwing does NOT prove focus moved
+    // (a cancelled focus change is silent), so every drawer<->content transfer
+    // is verified against this flag / isDrawerFocused before it counts as done.
+    var isContentFocused: Boolean by mutableStateOf(false)
+
+    // Verified-transfer requests. Bumping a token asks the drawer composable
+    // (the one place with a coroutine scope that is always composed) to run
+    // the transfer loop: try the candidate chain, verify focus really landed,
+    // retry until it does, the user cancels by navigating the drawer, or the
+    // window runs out. This is what makes drawer -> content survive slow
+    // loading screens and stale/disposed requesters instead of sticking.
+    var contentFocusRequest: Int by mutableStateOf(0)
+        private set
+    var contentFocusCancelRequest: Int by mutableStateOf(0)
+        private set
+    var drawerFocusRequest: Int by mutableStateOf(0)
+        private set
+
+    fun requestContentFocus() { contentFocusRequest++ }
+    fun cancelContentFocus() { contentFocusCancelRequest++ }
+    fun requestDrawerFocus() { drawerFocusRequest++ }
+
     var carousel: FocusRequester = FocusRequester()
     var selectedDrawerRequester: FocusRequester? = null
     var drawerRequesters: List<FocusRequester> = emptyList()
@@ -47,20 +72,25 @@ object TvFocusManager {
     // Callback to focus the currently visible content/row in the active screen (HomeScreen, etc.)
     var focusVisibleContent: (() -> Boolean)? = null
 
+    // Callback registered by OttScreen: scrolls the last-focused OTT card back
+    // into the grid (it may be disposed while scrolled off-screen, so a bare
+    // requestFocus on its requester would throw) and then focuses it.
+    var focusOttContent: (() -> Boolean)? = null
+
     fun hasSavedHomeContentFocus(): Boolean {
         return isUpdateDialogOpen ||
-            isCarouselLastFocused ||
-            lastFocusedHomeCardId != null ||
-            rowFocusCallbacks.isNotEmpty() ||
-            rowFocusRequesters.isNotEmpty() ||
-            focusVisibleContent != null
+                isCarouselLastFocused ||
+                lastFocusedHomeCardId != null ||
+                rowFocusCallbacks.isNotEmpty() ||
+                rowFocusRequesters.isNotEmpty() ||
+                focusVisibleContent != null
     }
 
     fun hasSavedContentFocus(): Boolean {
         return isUpdateDialogOpen ||
-            hasSavedHomeContentFocus() ||
-            lastFocusedSearchCardId != null ||
-            lastFocusedOttValue != null
+                hasSavedHomeContentFocus() ||
+                lastFocusedSearchCardId != null ||
+                lastFocusedOttValue != null
     }
 
     /**
@@ -111,6 +141,7 @@ object TvFocusManager {
     }
 
     private fun moveFocusToOttContent(): Boolean {
+        if (focusOttContent?.invoke() == true) return true
         if (lastFocusedOttValue != null && requestFocus(ottLastCardRequester)) return true
         if (requestFocus(ottFirstCardRequester)) return true
         if (requestFocus(currentScreenContentRequester)) return true

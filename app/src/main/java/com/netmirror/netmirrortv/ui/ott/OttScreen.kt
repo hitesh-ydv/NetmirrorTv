@@ -7,10 +7,9 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -37,6 +36,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -60,8 +61,13 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -72,9 +78,11 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.netmirror.netmirrortv.ui.components.AppToast
 import com.netmirror.netmirrortv.ui.home.CenterBringIntoViewSpec
+import com.netmirror.netmirrortv.ui.main.LocalMainScreenActive
 import com.netmirror.netmirrortv.ui.theme.NetflixSansFontFamily
 import com.netmirror.netmirrortv.utils.TvFocusManager
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 // ---- Layout: the grid adapts to the number of OTTs (scrolls) and to the screen width (columns) ----
 private val GridHorizontalPadding = 40.dp
@@ -108,20 +116,100 @@ fun OttScreen(
     val fallbackFirstRequester = remember { FocusRequester() }
     val firstCardFocusRequester = cardFocusRequesters.firstOrNull() ?: fallbackFirstRequester
     val gridState = rememberLazyGridState()
+    var gridHasFocus by remember { mutableStateOf(false) }
 
-    DisposableEffect(firstCardFocusRequester) {
+    val targetIdx = if (otts.isEmpty()) {
+        0
+    } else {
+        TvFocusManager.lastFocusedOttValue
+            ?.let { saved -> otts.indexOfFirst { it.value == saved } }
+            ?.takeIf { it >= 0 }
+            ?: 0
+    }
+    val targetCardFocusRequester = cardFocusRequesters.getOrNull(targetIdx) ?: firstCardFocusRequester
+
+    DisposableEffect(firstCardFocusRequester, targetCardFocusRequester, otts.isNotEmpty()) {
         TvFocusManager.activeScreen = TvFocusManager.ScreenTab.OTT
         TvFocusManager.ottFirstCardRequester = firstCardFocusRequester
+        if (otts.isNotEmpty()) {
+            if (TvFocusManager.lastFocusedOttValue != null) {
+                TvFocusManager.ottLastCardRequester = targetCardFocusRequester
+            }
+            TvFocusManager.currentScreenContentRequester = targetCardFocusRequester
+        }
         onDispose {
             if (TvFocusManager.ottFirstCardRequester === firstCardFocusRequester) {
                 TvFocusManager.ottFirstCardRequester = null
+            }
+            if (TvFocusManager.currentScreenContentRequester === targetCardFocusRequester) {
+                TvFocusManager.currentScreenContentRequester = null
+            }
+            if (TvFocusManager.lastFocusedContentRequester === targetCardFocusRequester ||
+                TvFocusManager.lastFocusedContentRequester === TvFocusManager.ottLastCardRequester
+            ) {
+                TvFocusManager.lastFocusedContentRequester = null
             }
             TvFocusManager.ottLastCardRequester = null
         }
     }
 
-    LaunchedEffect(loading, otts, cardFocusRequesters) {
-        if (TvFocusManager.activeScreen != TvFocusManager.ScreenTab.OTT ||
+    // Drawer -> OTT transfer: the last-focused card may be scrolled off-screen
+    // and disposed, so scroll it back into the grid first, then focus it.
+    // (A bare requestFocus on its requester would just throw and the drawer
+    // would keep focus.) The transfer engine verifies the landing.
+    val ottCoroutineScope = rememberCoroutineScope()
+    val ottsState by rememberUpdatedState(otts)
+    val cardRequestersState by rememberUpdatedState(cardFocusRequesters)
+    val loadingState by rememberUpdatedState(loading)
+    val gridHasFocusState by rememberUpdatedState(gridHasFocus)
+    DisposableEffect(Unit) {
+        val callback: () -> Boolean = {
+            val currentOtts = ottsState
+            when {
+                loadingState || currentOtts.isEmpty() -> false
+                gridHasFocusState -> true
+                else -> {
+                    val idx = TvFocusManager.lastFocusedOttValue
+                        ?.let { saved -> currentOtts.indexOfFirst { it.value == saved } }
+                        ?.takeIf { it >= 0 } ?: 0
+                    ottCoroutineScope.launch {
+                        if (gridState.layoutInfo.totalItemsCount > 0 &&
+                            gridState.layoutInfo.visibleItemsInfo.none { it.index == idx }
+                        ) {
+                            gridState.scrollToItem(idx)
+                        }
+                        repeat(8) {
+                            if (TvFocusManager.requestFocus(cardRequestersState.getOrNull(idx))) {
+                                return@launch
+                            }
+                            delay(40L)
+                        }
+                    }
+                    true
+                }
+            }
+        }
+        TvFocusManager.focusOttContent = callback
+        onDispose {
+            if (TvFocusManager.focusOttContent === callback) {
+                TvFocusManager.focusOttContent = null
+            }
+        }
+    }
+
+    val mainActive = LocalMainScreenActive.current
+    val isMainActiveState by rememberUpdatedState(mainActive)
+
+    LaunchedEffect(loading, otts, cardFocusRequesters, mainActive) {
+        suspend fun focusAndVerifyCard(req: FocusRequester): Boolean {
+            if (!isMainActiveState || !TvFocusManager.requestFocus(req)) return false
+            withFrameNanos { }
+            delay(50L)
+            return isMainActiveState && gridHasFocus
+        }
+
+        if (!mainActive ||
+            TvFocusManager.activeScreen != TvFocusManager.ScreenTab.OTT ||
             TvFocusManager.isDrawerFocused ||
             TvFocusManager.isUpdateDialogOpen
         ) {
@@ -130,26 +218,29 @@ fun OttScreen(
         withFrameNanos { }
         if (loading || otts.isEmpty()) {
             repeat(8) { attempt ->
-                if (TvFocusManager.isDrawerFocused || TvFocusManager.isUpdateDialogOpen) return@LaunchedEffect
+                if (!isMainActiveState || TvFocusManager.isDrawerFocused || TvFocusManager.isUpdateDialogOpen) return@LaunchedEffect
                 if (TvFocusManager.requestFocus(loadingFocusRequester)) return@LaunchedEffect
                 delay(30L * (attempt + 1))
             }
         } else {
-            val targetIdx = TvFocusManager.lastFocusedOttValue
+            val resolvedIdx = TvFocusManager.lastFocusedOttValue
                 ?.let { saved -> otts.indexOfFirst { it.value == saved } }
                 ?.takeIf { it >= 0 }
                 ?: 0
-            val targetReq = cardFocusRequesters.getOrNull(targetIdx) ?: firstCardFocusRequester
+            val targetReq = cardFocusRequesters.getOrNull(resolvedIdx) ?: firstCardFocusRequester
             TvFocusManager.currentScreenContentRequester = targetReq
-            repeat(10) { attempt ->
-                if (TvFocusManager.isDrawerFocused || TvFocusManager.isUpdateDialogOpen) return@LaunchedEffect
+            if (TvFocusManager.lastFocusedOttValue != null) {
+                TvFocusManager.ottLastCardRequester = targetReq
+            }
+            repeat(12) { attempt ->
+                if (!isMainActiveState || TvFocusManager.isDrawerFocused || TvFocusManager.isUpdateDialogOpen) return@LaunchedEffect
                 // With many OTTs the saved card can be off-screen (not composed yet): scroll it in first.
                 if (gridState.layoutInfo.totalItemsCount > 0 &&
-                    gridState.layoutInfo.visibleItemsInfo.none { it.index == targetIdx }
+                    gridState.layoutInfo.visibleItemsInfo.none { it.index == resolvedIdx }
                 ) {
-                    gridState.scrollToItem(targetIdx)
+                    gridState.scrollToItem(resolvedIdx)
                 }
-                if (TvFocusManager.requestFocus(targetReq)) return@LaunchedEffect
+                if (focusAndVerifyCard(targetReq)) return@LaunchedEffect
                 delay(30L * (attempt + 1))
             }
         }
@@ -191,11 +282,18 @@ fun OttScreen(
                     .focusRequester(loadingFocusRequester)
                     .focusable()
                     .onPreviewKeyEvent { event ->
-                        if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionLeft) {
-                            TvFocusManager.moveFocusToDrawer()
-                            true
-                        } else {
-                            false
+                        when {
+                            event.type == KeyEventType.KeyDown && event.key == Key.DirectionLeft -> {
+                                TvFocusManager.requestDrawerFocus()
+                                true
+                            }
+                            // Placeholder: consume other D-pad keys so focus
+                            // search cannot jump into the drawer.
+                            event.type == KeyEventType.KeyDown &&
+                                    (event.key == Key.DirectionUp ||
+                                            event.key == Key.DirectionDown ||
+                                            event.key == Key.DirectionRight) -> true
+                            else -> false
                         }
                     },
                 contentAlignment = Alignment.Center,
@@ -242,7 +340,9 @@ fun OttScreen(
                             ),
                             horizontalArrangement = Arrangement.spacedBy(GridGap),
                             verticalArrangement = Arrangement.spacedBy(GridGap),
-                            modifier = Modifier.fillMaxSize()
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .onFocusChanged { gridHasFocus = it.hasFocus }
                         ) {
                             itemsIndexed(
                                 items = otts,
@@ -254,6 +354,8 @@ fun OttScreen(
                                 OttCard(
                                     image = item.img,
                                     isFirstInRow = index % columns == 0,
+                                    isFirstRow = index < columns,
+                                    isLastRow = index + columns >= otts.size,
                                     focusRequester = cardRequester,
                                     onFocused = {
                                         TvFocusManager.lastFocusedOttValue = item.value
@@ -272,19 +374,6 @@ fun OttScreen(
                             }
                         }
                     }
-
-                    // Soft fade where cards scroll under the header.
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .fillMaxWidth()
-                            .height(20.dp)
-                            .background(
-                                Brush.verticalGradient(
-                                    listOf(Color.Black.copy(alpha = 0.85f), Color.Transparent)
-                                )
-                            )
-                    )
                 }
             }
         }
@@ -293,10 +382,10 @@ fun OttScreen(
             AppToast(
                 title = "Network Error",
                 message = "OTT Page Loading Fail, Retry after some times.",
-                durationMs = 60000L,
+                durationMs = 30000L,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 40.dp)
+                    .padding(bottom = 16.dp)
             )
         }
     }
@@ -330,13 +419,15 @@ private fun OttHeader(count: Int) {
 
 /**
  * Premium OTT card.
- * One animated focus fraction drives scale, glow, dimming, sheen and border. It is only read
+ * One animated focus fraction drives scale, dimming, sheen and border. It is only read
  * inside graphicsLayer / draw lambdas, so focus animation never recomposes the card.
  */
 @Composable
 private fun OttCard(
     image: String,
     isFirstInRow: Boolean = false,
+    isFirstRow: Boolean = false,
+    isLastRow: Boolean = false,
     focusRequester: FocusRequester? = null,
     onFocused: () -> Unit = {},
     onClick: () -> Unit
@@ -365,29 +456,12 @@ private fun OttCard(
             .fillMaxWidth()
             .aspectRatio(CardAspect)
             .focusRequester(cardFocusRequester)
-            // Focused card is drawn above its neighbours so its scale/glow are never covered.
+            // Focused card is drawn above its neighbours so its scale is never covered.
             .zIndex(if (focused) 1f else 0f)
             .graphicsLayer {
                 val s = 1f + (CardFocusedScale - 1f) * focus.value
                 scaleX = s
                 scaleY = s
-            }
-            // Soft glow halo behind the card (outside its bounds).
-            .drawBehind {
-                val f = focus.value
-                if (f > 0.01f) {
-                    val base = CardCorner.toPx()
-                    for (i in 1..3) {
-                        val grow = i * 5.dp.toPx() * f
-                        drawRoundRect(
-                            color = Color.White.copy(alpha = 0.09f * f / i),
-                            topLeft = Offset(-grow, -grow),
-                            size = Size(size.width + grow * 2f, size.height + grow * 2f),
-                            cornerRadius = CornerRadius(base + grow),
-                            style = Stroke(width = 5.dp.toPx())
-                        )
-                    }
-                }
             }
             .clip(RoundedCornerShape(CardCorner))
             .background(CardSurface)
@@ -433,7 +507,21 @@ private fun OttCard(
                     isFirstInRow &&
                             event.type == KeyEventType.KeyDown &&
                             event.key == Key.DirectionLeft -> {
-                        TvFocusManager.moveFocusToDrawer()
+                        TvFocusManager.requestDrawerFocus()
+                        true
+                    }
+                    isFirstRow &&
+                            event.type == KeyEventType.KeyDown &&
+                            event.key == Key.DirectionUp -> {
+                        // Top edge: consume so focus search cannot jump
+                        // into the drawer.
+                        true
+                    }
+                    isLastRow &&
+                            event.type == KeyEventType.KeyDown &&
+                            event.key == Key.DirectionDown -> {
+                        // Bottom edge: consume so focus search cannot jump
+                        // to the drawer account logo.
                         true
                     }
                     event.type == KeyEventType.KeyUp &&
@@ -446,10 +534,16 @@ private fun OttCard(
                     else -> false
                 }
             }
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { guardedClick() }
+            .pointerInput(guardedClick) {
+                detectTapGestures(onTap = { guardedClick() })
+            }
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                onClick {
+                    guardedClick()
+                    true
+                }
+            }
             .focusable()
     ) {
         AsyncImage(

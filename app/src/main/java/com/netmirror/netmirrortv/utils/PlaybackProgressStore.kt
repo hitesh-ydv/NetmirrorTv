@@ -41,7 +41,71 @@ object PlaybackProgressStore {
 
     fun saveSeriesLastEpisode(context: Context, seriesId: String, episodeId: String) {
         if (seriesId.isBlank() || episodeId.isBlank()) return
-        prefs(context).edit().putString("progress_$seriesId", episodeId).apply()
+        // Also remember every played episode of this series, so deleting the series
+        // from Continue Watching can remove each episode's progress_<episodeId>
+        // ("currentSec:durationSec"), not only the last episode's.
+        val cleanId = seriesId.removePrefix("SE_")
+        val indexKey = "series_episodes_$cleanId"
+        val knownEpisodes = prefs(context).getString(indexKey, null)
+            ?.split(',')
+            ?.map(String::trim)
+            ?.filter(String::isNotEmpty)
+            ?.toMutableSet()
+            ?: mutableSetOf()
+        knownEpisodes.add(episodeId)
+        prefs(context).edit()
+            .putString("progress_$seriesId", episodeId)
+            .putString(indexKey, knownEpisodes.joinToString(","))
+            .apply()
+    }
+
+    /**
+     * Deletes everything Continue Watching stored for [id]:
+     *  - series pointer progress_<seriesId> (= last episode id)
+     *  - resume_title_<seriesId>
+     *  - progress_<episodeId> ("currentSec:durationSec") of the last episode and of
+     *    every episode recorded in the series_episodes_<seriesId> index
+     * Safe for movies too: progress_<movieId> and resume_title_<movieId> are removed,
+     * and a "currentSec:durationSec" value is never treated as an episode id.
+     */
+    fun removeContinueWatchingProgress(context: Context, id: String) {
+        if (id.isBlank()) return
+        val cleanId = id.removePrefix("SE_")
+        val prefs = prefs(context)
+
+        val episodeIds = mutableSetOf<String>()
+        listOf("series_episodes_$id", "series_episodes_$cleanId", "series_episodes_SE_$cleanId")
+            .forEach { key ->
+                prefs.getString(key, null)
+                    ?.split(',')
+                    ?.map(String::trim)
+                    ?.filter(String::isNotEmpty)
+                    ?.let { episodeIds.addAll(it) }
+            }
+        // Last episode pointer (also covers series played before the index existed).
+        getSeriesLastEpisode(context, id)
+            ?.takeIf { it.isNotBlank() && !it.contains(':') }
+            ?.let { episodeIds.add(it) }
+
+        val editor = prefs.edit()
+        episodeIds.forEach { episodeId ->
+            val cleanEpisodeId = episodeId.removePrefix("SE_")
+            editor.remove("progress_$episodeId")
+            editor.remove("progress_$cleanEpisodeId")
+            editor.remove("progress_SE_$cleanEpisodeId")
+            editor.remove("resume_title_$episodeId")
+            editor.remove("resume_title_$cleanEpisodeId")
+        }
+        editor.remove("progress_$id")
+        editor.remove("progress_$cleanId")
+        editor.remove("progress_SE_$cleanId")
+        editor.remove("resume_title_$id")
+        editor.remove("resume_title_$cleanId")
+        editor.remove("resume_title_SE_$cleanId")
+        editor.remove("series_episodes_$id")
+        editor.remove("series_episodes_$cleanId")
+        editor.remove("series_episodes_SE_$cleanId")
+        editor.apply()
     }
 
     fun getSeriesLastEpisode(context: Context, seriesId: String): String? {

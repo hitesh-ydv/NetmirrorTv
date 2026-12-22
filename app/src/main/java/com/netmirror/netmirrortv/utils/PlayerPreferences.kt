@@ -114,4 +114,15 @@ object PlayerPreferences {
         val validSpacings = floatArrayOf(0f, 20f, 40f, 60f, 80f, 100f)
         return if (validSpacings.any { kotlin.math.abs(it - saved) < 0.5f }) saved else 0f
     }
+
+    fun getPreferredSubtitleDelay(context: Context): Long =
+        context.getSharedPreferences("subtitle_timing_prefs", Context.MODE_PRIVATE)
+            .getLong("subtitle_delay_ms", 0L)
+
+    fun savePreferredSubtitleDelay(context: Context, delayMs: Long) {
+        context.getSharedPreferences("subtitle_timing_prefs", Context.MODE_PRIVATE)
+            .edit()
+            .putLong("subtitle_delay_ms", delayMs)
+            .apply()
+    }
 }
